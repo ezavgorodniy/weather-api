@@ -6,7 +6,8 @@
 //
 //	London       found; forecast succeeds
 //	Brokenville  found; forecast returns 500
-//	Slowtown     found; forecast answers after SlowResponseDelay
+//	Slowtown     found; forecast answers after slowResponseDelay
+//	Flakytown    found; every other forecast request returns 503, so retries succeed
 //	Geobroken    geocoding returns 503
 //	anything else  not found
 package main
@@ -19,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -29,6 +31,7 @@ const (
 	londonLongitude     = -0.12574
 	brokenvilleLatitude = 10
 	slowtownLatitude    = 20
+	flakytownLatitude   = 30
 	fixedLongitude      = 0
 	// slowResponseDelay must exceed the service's UPSTREAM_TIMEOUT in scripts/e2e.sh.
 	slowResponseDelay = 3 * time.Second
@@ -53,9 +56,10 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	forecast := &forecastHandler{}
 	router := http.NewServeMux()
 	router.HandleFunc("GET /v1/search", handleSearch)
-	router.HandleFunc("GET /v1/forecast", handleForecast)
+	router.Handle("GET /v1/forecast", forecast)
 
 	server := &http.Server{
 		Addr:              *listenAddress,
@@ -87,6 +91,8 @@ func handleSearch(responseWriter http.ResponseWriter, request *http.Request) {
 		writePlace(responseWriter, "Brokenville", brokenvilleLatitude)
 	case "Slowtown":
 		writePlace(responseWriter, "Slowtown", slowtownLatitude)
+	case "Flakytown":
+		writePlace(responseWriter, "Flakytown", flakytownLatitude)
 	case "Geobroken":
 		responseWriter.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = fmt.Fprint(responseWriter, `{"error":true,"reason":"stub geocoding outage"}`)
@@ -100,9 +106,23 @@ func writePlace(responseWriter http.ResponseWriter, name string, latitude float6
 		`"latitude":%v,"longitude":%v,"timezone":"UTC"}]}`, name, latitude, fixedLongitude)
 }
 
-func handleForecast(responseWriter http.ResponseWriter, request *http.Request) {
+// forecastHandler serves the forecast endpoint. It counts Flakytown requests so it can fail
+// every other one.
+type forecastHandler struct {
+	flakytownRequests atomic.Int64
+}
+
+func (handler *forecastHandler) ServeHTTP(
+	responseWriter http.ResponseWriter, request *http.Request,
+) {
 	responseWriter.Header().Set("Content-Type", "application/json")
 	switch request.URL.Query().Get("latitude") {
+	case fmt.Sprint(flakytownLatitude):
+		if handler.flakytownRequests.Add(1)%2 == 1 {
+			responseWriter.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = fmt.Fprint(responseWriter, `{"error":true,"reason":"stub transient outage"}`)
+			return
+		}
 	case fmt.Sprint(brokenvilleLatitude):
 		responseWriter.WriteHeader(http.StatusInternalServerError)
 		_, _ = fmt.Fprint(responseWriter, `{"error":true,"reason":"stub forecast outage"}`)

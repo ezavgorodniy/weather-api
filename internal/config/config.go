@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -26,6 +27,11 @@ const (
 	// URL, such as http://localhost:4318/v1/traces.
 	EnvOTLPTracesEndpoint = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
 	EnvLogLevel           = "LOG_LEVEL"
+
+	EnvUpstreamAttemptTimeout = "UPSTREAM_ATTEMPT_TIMEOUT"
+	EnvUpstreamMaxAttempts    = "UPSTREAM_MAX_ATTEMPTS"
+	EnvUpstreamRetryBaseDelay = "UPSTREAM_RETRY_BASE_DELAY"
+	EnvUpstreamRetryMaxDelay  = "UPSTREAM_RETRY_MAX_DELAY"
 )
 
 // Defaults applied when an environment variable is unset or empty.
@@ -40,6 +46,20 @@ const (
 	DefaultForecastURL           = "https://api.open-meteo.com/v1/forecast"
 	DefaultUpstreamTimeout       = 5 * time.Second
 	DefaultLogLevel              = slog.LevelInfo
+
+	DefaultUpstreamAttemptTimeout = 2 * time.Second
+	DefaultUpstreamMaxAttempts    = 3
+	DefaultUpstreamRetryBaseDelay = 100 * time.Millisecond
+	DefaultUpstreamRetryMaxDelay  = time.Second
+)
+
+// Limits on configuration values.
+const (
+	// maxUpstreamAttempts caps retries so a misconfiguration cannot multiply upstream load.
+	maxUpstreamAttempts = 10
+	// upstreamCallsPerLookup is how many upstream calls one lookup makes in sequence
+	// (geocoding, then forecast), so their combined budget must fit in the write timeout.
+	upstreamCallsPerLookup = 2
 )
 
 // LookupEnvFunc matches os.LookupEnv so tests can supply a fake environment.
@@ -65,10 +85,18 @@ type Config struct {
 	GeocodingURL string
 	// ForecastURL is the Open-Meteo forecast endpoint.
 	ForecastURL string
-	// UpstreamTimeout bounds each call to an upstream API, including reading the body.
-	// It must be shorter than HTTPWriteTimeout so the client gets a 504, not a dropped
-	// connection.
+	// UpstreamTimeout bounds each call to an upstream API, including retries and reading the
+	// body. A lookup makes two calls, so twice this must be shorter than HTTPWriteTimeout,
+	// otherwise the client gets a dropped connection instead of a 504.
 	UpstreamTimeout time.Duration
+	// UpstreamAttemptTimeout bounds one try of an upstream call. It is at most UpstreamTimeout.
+	UpstreamAttemptTimeout time.Duration
+	// UpstreamMaxAttempts is the number of tries per upstream call, including the first.
+	UpstreamMaxAttempts int
+	// UpstreamRetryBaseDelay is the backoff before the first retry; it doubles each retry.
+	UpstreamRetryBaseDelay time.Duration
+	// UpstreamRetryMaxDelay caps the backoff between retries.
+	UpstreamRetryMaxDelay time.Duration
 	// OTLPTracesEndpoint is where spans are exported. Empty disables trace export.
 	OTLPTracesEndpoint string
 	// LogLevel is the minimum level logged: debug, info, warn, or error.
@@ -147,6 +175,21 @@ func Load(lookupEnvironment LookupEnvFunc) (Config, error) {
 			defaultValue:   DefaultUpstreamTimeout,
 			target:         &loadedConfig.UpstreamTimeout,
 		},
+		{
+			environmentKey: EnvUpstreamAttemptTimeout,
+			defaultValue:   DefaultUpstreamAttemptTimeout,
+			target:         &loadedConfig.UpstreamAttemptTimeout,
+		},
+		{
+			environmentKey: EnvUpstreamRetryBaseDelay,
+			defaultValue:   DefaultUpstreamRetryBaseDelay,
+			target:         &loadedConfig.UpstreamRetryBaseDelay,
+		},
+		{
+			environmentKey: EnvUpstreamRetryMaxDelay,
+			defaultValue:   DefaultUpstreamRetryMaxDelay,
+			target:         &loadedConfig.UpstreamRetryMaxDelay,
+		},
 	}
 
 	for _, setting := range durationSettings {
@@ -174,10 +217,14 @@ func Load(lookupEnvironment LookupEnvFunc) (Config, error) {
 		}
 	}
 
-	if len(validationErrors) == 0 && loadedConfig.UpstreamTimeout >= loadedConfig.HTTPWriteTimeout {
-		validationErrors = append(validationErrors, fmt.Errorf(
-			"%s (%s) must be shorter than %s (%s)", EnvUpstreamTimeout,
-			loadedConfig.UpstreamTimeout, EnvHTTPWriteTimeout, loadedConfig.HTTPWriteTimeout))
+	maxAttempts, err := attemptsOrDefault(lookupEnvironment)
+	if err != nil {
+		validationErrors = append(validationErrors, err)
+	}
+	loadedConfig.UpstreamMaxAttempts = maxAttempts
+
+	if len(validationErrors) == 0 {
+		validationErrors = append(validationErrors, validateTimeoutOrdering(loadedConfig)...)
 	}
 
 	if len(validationErrors) > 0 {
@@ -228,4 +275,38 @@ func validateHTTPURL(rawURL string) error {
 		return errors.New("host must not be empty")
 	}
 	return nil
+}
+
+// attemptsOrDefault parses UPSTREAM_MAX_ATTEMPTS as an integer from 1 to maxUpstreamAttempts.
+func attemptsOrDefault(lookupEnvironment LookupEnvFunc) (int, error) {
+	rawValue := stringOrDefault(lookupEnvironment, EnvUpstreamMaxAttempts, "")
+	if rawValue == "" {
+		return DefaultUpstreamMaxAttempts, nil
+	}
+	attempts, err := strconv.Atoi(rawValue)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", EnvUpstreamMaxAttempts, err)
+	}
+	if attempts < 1 || attempts > maxUpstreamAttempts {
+		return 0, fmt.Errorf("%s: must be from 1 to %d, got %d",
+			EnvUpstreamMaxAttempts, maxUpstreamAttempts, attempts)
+	}
+	return attempts, nil
+}
+
+// validateTimeoutOrdering checks that each budget fits inside the one that contains it.
+func validateTimeoutOrdering(loadedConfig Config) []error {
+	var orderingErrors []error
+	if loadedConfig.UpstreamAttemptTimeout > loadedConfig.UpstreamTimeout {
+		orderingErrors = append(orderingErrors, fmt.Errorf("%s (%s) must not exceed %s (%s)",
+			EnvUpstreamAttemptTimeout, loadedConfig.UpstreamAttemptTimeout,
+			EnvUpstreamTimeout, loadedConfig.UpstreamTimeout))
+	}
+	if upstreamCallsPerLookup*loadedConfig.UpstreamTimeout >= loadedConfig.HTTPWriteTimeout {
+		orderingErrors = append(orderingErrors, fmt.Errorf(
+			"%d x %s (%s) must be shorter than %s (%s)", upstreamCallsPerLookup,
+			EnvUpstreamTimeout, loadedConfig.UpstreamTimeout,
+			EnvHTTPWriteTimeout, loadedConfig.HTTPWriteTimeout))
+	}
+	return orderingErrors
 }

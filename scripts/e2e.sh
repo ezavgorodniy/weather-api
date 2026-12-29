@@ -53,16 +53,15 @@ wait_for_http() {
 cd "${repository_root}"
 go build -o "${work_directory}/weather-api" ./cmd/weather-api
 
-# Against the stub, the timeout is shorter than its 3s slow response so the Slowtown case
-# gets a 504. Against the real API, it is the service default.
-upstream_timeout="1s"
-if [[ "${live_mode}" == "1" ]]; then
-  upstream_timeout="5s"
+# Against the stub, the budgets are shorter than its 3s slow response so the Slowtown case
+# gets a 504 after its retries. Against the real API, they are the service defaults.
+service_environment=("HTTP_ADDRESS=${service_address}")
+if [[ "${live_mode}" != "1" ]]; then
+  service_environment+=(
+    "UPSTREAM_TIMEOUT=1500ms"
+    "UPSTREAM_ATTEMPT_TIMEOUT=400ms"
+  )
 fi
-service_environment=(
-  "HTTP_ADDRESS=${service_address}"
-  "UPSTREAM_TIMEOUT=${upstream_timeout}"
-)
 
 if [[ "${live_mode}" == "1" ]]; then
   echo "e2e: live mode, using the real Open-Meteo"

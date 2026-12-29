@@ -20,6 +20,7 @@ import (
 	"github.com/ezavgorodniy/weather-api/internal/httpapi"
 	"github.com/ezavgorodniy/weather-api/internal/observability"
 	"github.com/ezavgorodniy/weather-api/internal/provider/openmeteo"
+	"github.com/ezavgorodniy/weather-api/internal/retry"
 	"github.com/ezavgorodniy/weather-api/internal/weather"
 )
 
@@ -39,25 +40,25 @@ const (
 type spanExporterFactory func(
 	ctx context.Context, endpointURL string) (sdktrace.SpanExporter, error)
 
-// lookerInstrumenter decorates a weather looker with telemetry.
-type lookerInstrumenter func(
-	next observability.WeatherLooker, meter metric.Meter, tracer trace.Tracer, logger *slog.Logger,
-) (*observability.InstrumentedWeatherLooker, error)
+// instrumentsFactory creates the domain metrics.
+type instrumentsFactory func(
+	meter metric.Meter, tracer trace.Tracer, logger *slog.Logger,
+) (*observability.Instruments, error)
 
 // runDependencies are the collaborators Run creates for production and tests replace.
 type runDependencies struct {
-	metricsRegistry  observability.MetricsRegistry
-	newSpanExporter  spanExporterFactory
-	instrumentLooker lookerInstrumenter
+	metricsRegistry observability.MetricsRegistry
+	newSpanExporter spanExporterFactory
+	newInstruments  instrumentsFactory
 }
 
 // Run loads configuration through lookupEnvironment, starts the HTTP server, and blocks
 // until ctx is cancelled and the server has shut down. JSON logs go to output.
 func Run(ctx context.Context, lookupEnvironment config.LookupEnvFunc, output io.Writer) error {
 	return run(ctx, lookupEnvironment, output, runDependencies{
-		metricsRegistry:  prometheus.NewRegistry(),
-		newSpanExporter:  newOTLPSpanExporter,
-		instrumentLooker: observability.NewInstrumentedWeatherLooker,
+		metricsRegistry: prometheus.NewRegistry(),
+		newSpanExporter: newOTLPSpanExporter,
+		newInstruments:  observability.NewInstruments,
 	})
 }
 
@@ -97,11 +98,11 @@ func run(
 
 	readiness := &httpapi.Readiness{}
 	handler, err := newHandler(handlerParts{
-		serviceConfig:    serviceConfig,
-		telemetry:        telemetry,
-		readiness:        readiness,
-		logger:           logger,
-		instrumentLooker: dependencies.instrumentLooker,
+		serviceConfig:  serviceConfig,
+		telemetry:      telemetry,
+		readiness:      readiness,
+		logger:         logger,
+		newInstruments: dependencies.newInstruments,
 	})
 	if err != nil {
 		return err
@@ -142,33 +143,41 @@ func newTelemetry(
 
 // handlerParts are the inputs newHandler assembles into the HTTP handler.
 type handlerParts struct {
-	serviceConfig    config.Config
-	telemetry        *observability.Telemetry
-	readiness        *httpapi.Readiness
-	logger           *slog.Logger
-	instrumentLooker lookerInstrumenter
+	serviceConfig  config.Config
+	telemetry      *observability.Telemetry
+	readiness      *httpapi.Readiness
+	logger         *slog.Logger
+	newInstruments instrumentsFactory
 }
 
 // newHandler builds the dependency graph behind the HTTP routes and wraps it in middleware.
 // Request order: tracing span, request ID, access log, panic recovery, route tracking, mux.
 func newHandler(parts handlerParts) (http.Handler, error) {
-	instrumentUpstream := func(base http.RoundTripper) http.RoundTripper {
-		// Logging sits inside the client span so upstream log lines carry its trace ID.
-		return parts.telemetry.InstrumentTransport(
-			observability.NewLoggingTransport(base, parts.logger))
-	}
-	openMeteoClient := openmeteo.NewClient(
-		newUpstreamHTTPClient(parts.serviceConfig.UpstreamTimeout, instrumentUpstream),
-		parts.serviceConfig.GeocodingURL,
-		parts.serviceConfig.ForecastURL,
-	)
-	weatherService := weather.NewService(openMeteoClient, openMeteoClient)
-
-	instrumentedLooker, err := parts.instrumentLooker(weatherService,
+	instruments, err := parts.newInstruments(
 		parts.telemetry.Meter(), parts.telemetry.Tracer(), parts.logger)
 	if err != nil {
 		return nil, err
 	}
+
+	// Retry wraps the instrumented transport so every attempt gets its own client span,
+	// metric sample, and log line. Logging sits inside the span so it carries the trace ID.
+	instrumentedTransport := parts.telemetry.InstrumentTransport(
+		observability.NewLoggingTransport(newUpstreamTransport(), parts.logger))
+	retryingTransport := retry.NewTransport(instrumentedTransport, retry.Policy{
+		MaxAttempts:    parts.serviceConfig.UpstreamMaxAttempts,
+		AttemptTimeout: parts.serviceConfig.UpstreamAttemptTimeout,
+		BaseDelay:      parts.serviceConfig.UpstreamRetryBaseDelay,
+		MaxDelay:       parts.serviceConfig.UpstreamRetryMaxDelay,
+	}, instruments.RecordRetry, retry.FullJitter)
+
+	openMeteoClient := openmeteo.NewClient(
+		// Timeout bounds the whole call, retries and backoff included.
+		&http.Client{Timeout: parts.serviceConfig.UpstreamTimeout, Transport: retryingTransport},
+		parts.serviceConfig.GeocodingURL,
+		parts.serviceConfig.ForecastURL,
+	)
+	weatherService := weather.NewService(openMeteoClient, openMeteoClient)
+	instrumentedLooker := instruments.InstrumentLooker(weatherService)
 
 	router := httpapi.NewRouter(httpapi.Dependencies{
 		WeatherLooker:  instrumentedLooker,
@@ -182,21 +191,16 @@ func newHandler(parts handlerParts) (http.Handler, error) {
 	), nil
 }
 
-// newUpstreamHTTPClient returns a client whose Timeout bounds each upstream call end to end.
-// The transport is built explicitly rather than cloned from http.DefaultTransport so that
-// no other package can change its behavior; instrument wraps it with telemetry.
-func newUpstreamHTTPClient(
-	timeout time.Duration, instrument func(http.RoundTripper) http.RoundTripper,
-) *http.Client {
-	return &http.Client{
-		Timeout: timeout,
-		Transport: instrument(&http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			ForceAttemptHTTP2:   true,
-			MaxIdleConns:        upstreamMaxIdleConnections,
-			MaxIdleConnsPerHost: upstreamMaxIdleConnectionsPerHost,
-			IdleConnTimeout:     upstreamIdleConnectionTimeout,
-			TLSHandshakeTimeout: upstreamTLSHandshakeTimeout,
-		}),
+// newUpstreamTransport returns the connection-level transport for upstream calls. It is
+// built explicitly rather than cloned from http.DefaultTransport so that no other package can
+// change its behavior.
+func newUpstreamTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        upstreamMaxIdleConnections,
+		MaxIdleConnsPerHost: upstreamMaxIdleConnectionsPerHost,
+		IdleConnTimeout:     upstreamIdleConnectionTimeout,
+		TLSHandshakeTimeout: upstreamTLSHandshakeTimeout,
 	}
 }

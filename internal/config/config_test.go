@@ -22,16 +22,20 @@ func TestLoadAppliesDefaultsWhenEnvironmentIsEmpty(t *testing.T) {
 	}
 
 	want := Config{
-		HTTPAddress:           DefaultHTTPAddress,
-		HTTPReadHeaderTimeout: DefaultHTTPReadHeaderTimeout,
-		HTTPReadTimeout:       DefaultHTTPReadTimeout,
-		HTTPWriteTimeout:      DefaultHTTPWriteTimeout,
-		HTTPIdleTimeout:       DefaultHTTPIdleTimeout,
-		ShutdownTimeout:       DefaultShutdownTimeout,
-		GeocodingURL:          DefaultGeocodingURL,
-		ForecastURL:           DefaultForecastURL,
-		UpstreamTimeout:       DefaultUpstreamTimeout,
-		LogLevel:              DefaultLogLevel,
+		HTTPAddress:            DefaultHTTPAddress,
+		HTTPReadHeaderTimeout:  DefaultHTTPReadHeaderTimeout,
+		HTTPReadTimeout:        DefaultHTTPReadTimeout,
+		HTTPWriteTimeout:       DefaultHTTPWriteTimeout,
+		HTTPIdleTimeout:        DefaultHTTPIdleTimeout,
+		ShutdownTimeout:        DefaultShutdownTimeout,
+		GeocodingURL:           DefaultGeocodingURL,
+		ForecastURL:            DefaultForecastURL,
+		UpstreamTimeout:        DefaultUpstreamTimeout,
+		LogLevel:               DefaultLogLevel,
+		UpstreamAttemptTimeout: DefaultUpstreamAttemptTimeout,
+		UpstreamMaxAttempts:    DefaultUpstreamMaxAttempts,
+		UpstreamRetryBaseDelay: DefaultUpstreamRetryBaseDelay,
+		UpstreamRetryMaxDelay:  DefaultUpstreamRetryMaxDelay,
 	}
 	if loadedConfig != want {
 		t.Errorf("Load() = %+v, want %+v", loadedConfig, want)
@@ -56,34 +60,42 @@ func TestLoadTreatsEmptyValuesAsUnset(t *testing.T) {
 
 func TestLoadReadsEveryOverride(t *testing.T) {
 	loadedConfig, err := Load(fakeEnvironment(map[string]string{
-		EnvHTTPAddress:           "127.0.0.1:9090",
-		EnvHTTPReadHeaderTimeout: "1s",
-		EnvHTTPReadTimeout:       "2s",
-		EnvHTTPWriteTimeout:      "3s",
-		EnvHTTPIdleTimeout:       "4s",
-		EnvShutdownTimeout:       "500ms",
-		EnvGeocodingURL:          "http://127.0.0.1:1/search",
-		EnvForecastURL:           "https://forecast.example.com/v1/forecast",
-		EnvUpstreamTimeout:       "2500ms",
-		EnvOTLPTracesEndpoint:    "http://collector:4318/v1/traces",
-		EnvLogLevel:              "debug",
+		EnvHTTPAddress:            "127.0.0.1:9090",
+		EnvHTTPReadHeaderTimeout:  "1s",
+		EnvHTTPReadTimeout:        "2s",
+		EnvHTTPWriteTimeout:       "6s",
+		EnvHTTPIdleTimeout:        "4s",
+		EnvShutdownTimeout:        "500ms",
+		EnvGeocodingURL:           "http://127.0.0.1:1/search",
+		EnvForecastURL:            "https://forecast.example.com/v1/forecast",
+		EnvUpstreamTimeout:        "2500ms",
+		EnvOTLPTracesEndpoint:     "http://collector:4318/v1/traces",
+		EnvLogLevel:               "debug",
+		EnvUpstreamAttemptTimeout: "1s",
+		EnvUpstreamMaxAttempts:    "5",
+		EnvUpstreamRetryBaseDelay: "50ms",
+		EnvUpstreamRetryMaxDelay:  "400ms",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v, want nil", err)
 	}
 
 	want := Config{
-		HTTPAddress:           "127.0.0.1:9090",
-		HTTPReadHeaderTimeout: time.Second,
-		HTTPReadTimeout:       2 * time.Second,
-		HTTPWriteTimeout:      3 * time.Second,
-		HTTPIdleTimeout:       4 * time.Second,
-		ShutdownTimeout:       500 * time.Millisecond,
-		GeocodingURL:          "http://127.0.0.1:1/search",
-		ForecastURL:           "https://forecast.example.com/v1/forecast",
-		UpstreamTimeout:       2500 * time.Millisecond,
-		OTLPTracesEndpoint:    "http://collector:4318/v1/traces",
-		LogLevel:              slog.LevelDebug,
+		HTTPAddress:            "127.0.0.1:9090",
+		HTTPReadHeaderTimeout:  time.Second,
+		HTTPReadTimeout:        2 * time.Second,
+		HTTPWriteTimeout:       6 * time.Second,
+		HTTPIdleTimeout:        4 * time.Second,
+		ShutdownTimeout:        500 * time.Millisecond,
+		GeocodingURL:           "http://127.0.0.1:1/search",
+		ForecastURL:            "https://forecast.example.com/v1/forecast",
+		UpstreamTimeout:        2500 * time.Millisecond,
+		OTLPTracesEndpoint:     "http://collector:4318/v1/traces",
+		LogLevel:               slog.LevelDebug,
+		UpstreamAttemptTimeout: time.Second,
+		UpstreamMaxAttempts:    5,
+		UpstreamRetryBaseDelay: 50 * time.Millisecond,
+		UpstreamRetryMaxDelay:  400 * time.Millisecond,
 	}
 	if loadedConfig != want {
 		t.Errorf("Load() = %+v, want %+v", loadedConfig, want)
@@ -159,13 +171,46 @@ func TestLoadRejectsInvalidURLs(t *testing.T) {
 	}
 }
 
-func TestLoadRequiresUpstreamTimeoutShorterThanWriteTimeout(t *testing.T) {
-	_, err := Load(fakeEnvironment(map[string]string{
-		EnvUpstreamTimeout:  "15s",
-		EnvHTTPWriteTimeout: "15s",
-	}))
-	if err == nil || !strings.Contains(err.Error(), "must be shorter than") {
-		t.Errorf("Load() error = %v, want an ordering error", err)
+func TestLoadRequiresBudgetsToNest(t *testing.T) {
+	testCases := []struct {
+		name             string
+		environment      map[string]string
+		wantErrorContain string
+	}{
+		{
+			name: "two upstream calls exceed the write timeout",
+			environment: map[string]string{
+				EnvUpstreamTimeout:  "8s",
+				EnvHTTPWriteTimeout: "15s",
+			},
+			wantErrorContain: "2 x UPSTREAM_TIMEOUT",
+		},
+		{
+			name: "attempt longer than the whole call",
+			environment: map[string]string{
+				EnvUpstreamAttemptTimeout: "6s",
+				EnvUpstreamTimeout:        "5s",
+			},
+			wantErrorContain: "must not exceed",
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := Load(fakeEnvironment(testCase.environment))
+			if err == nil || !strings.Contains(err.Error(), testCase.wantErrorContain) {
+				t.Errorf("Load() error = %v, want it to contain %q", err, testCase.wantErrorContain)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidMaxAttempts(t *testing.T) {
+	for _, rawValue := range []string{"three", "0", "11"} {
+		_, err := Load(fakeEnvironment(map[string]string{EnvUpstreamMaxAttempts: rawValue}))
+		if err == nil || !strings.Contains(err.Error(), EnvUpstreamMaxAttempts) {
+			t.Errorf("Load(%q) error = %v, want an error naming %s",
+				rawValue, err, EnvUpstreamMaxAttempts)
+		}
 	}
 }
 

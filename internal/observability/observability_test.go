@@ -192,21 +192,15 @@ func TestInstrumentedLookerRecordsOutcomes(t *testing.T) {
 	telemetry := newTestTelemetry(t, spanExporter)
 	logOutput := &bytes.Buffer{}
 
+	instruments := newTestInstruments(t, telemetry, logOutput)
+
 	failingLookup := &fakeLooker{err: fmt.Errorf("forecast: %w", weather.ErrUpstreamTimeout)}
-	looker, err := NewInstrumentedWeatherLooker(
-		failingLookup, telemetry.Meter(), telemetry.Tracer(), NewLogger(logOutput, slog.LevelInfo))
-	if err != nil {
-		t.Fatalf("NewInstrumentedWeatherLooker() error = %v", err)
-	}
+	looker := instruments.InstrumentLooker(failingLookup)
 	if _, err := looker.Lookup(context.Background(), "Slowtown"); err == nil {
 		t.Fatal("Lookup() error = nil, want the wrapped error")
 	}
 
-	succeedingLooker, err := NewInstrumentedWeatherLooker(
-		&fakeLooker{}, telemetry.Meter(), telemetry.Tracer(), NewLogger(logOutput, slog.LevelInfo))
-	if err != nil {
-		t.Fatalf("NewInstrumentedWeatherLooker() error = %v", err)
-	}
+	succeedingLooker := instruments.InstrumentLooker(&fakeLooker{})
 	if _, err := succeedingLooker.Lookup(context.Background(), "London"); err != nil {
 		t.Fatalf("Lookup() error = %v, want nil", err)
 	}
@@ -235,11 +229,35 @@ func TestInstrumentedLookerRecordsOutcomes(t *testing.T) {
 	}
 }
 
-func TestNewInstrumentedLookerReportsInstrumentFailure(t *testing.T) {
-	_, err := NewInstrumentedWeatherLooker(&fakeLooker{}, failingMeter{}, nil, nil)
+func TestNewInstrumentsReportsInstrumentFailure(t *testing.T) {
+	_, err := NewInstruments(failingMeter{}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "counter refused") {
-		t.Errorf("NewInstrumentedWeatherLooker() error = %v, want the instrument error", err)
+		t.Errorf("NewInstruments() error = %v, want the instrument error", err)
 	}
+}
+
+func TestRecordRetryCountsAndLogs(t *testing.T) {
+	telemetry := newTestTelemetry(t, nil)
+	logOutput := &bytes.Buffer{}
+	instruments := newTestInstruments(t, telemetry, logOutput)
+
+	request := httptest.NewRequest(http.MethodGet, "https://api.open-meteo.com/v1/forecast", nil)
+	instruments.RecordRetry(context.Background(), request, 2, "status_503")
+
+	assertContains(t, scrape(t, telemetry),
+		`upstream_retries_total{reason="status_503",server_address="api.open-meteo.com"} 1`)
+	assertContains(t, logOutput.String(),
+		"retrying upstream request", `"next_attempt":2`, `"reason":"status_503"`)
+}
+
+func newTestInstruments(t *testing.T, telemetry *Telemetry, logOutput *bytes.Buffer) *Instruments {
+	t.Helper()
+	instruments, err := NewInstruments(
+		telemetry.Meter(), telemetry.Tracer(), NewLogger(logOutput, slog.LevelInfo))
+	if err != nil {
+		t.Fatalf("NewInstruments() error = %v", err)
+	}
+	return instruments
 }
 
 func TestClassifyLookupError(t *testing.T) {

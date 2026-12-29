@@ -41,7 +41,11 @@ Settings are environment variables:
 | `HTTP_WRITE_TIMEOUT` | `15s` | Time allowed to write the response |
 | `HTTP_IDLE_TIMEOUT` | `60s` | Keep-alive idle limit |
 | `SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests on shutdown |
-| `UPSTREAM_TIMEOUT` | `5s` | Limit for each Open-Meteo call; must be below `HTTP_WRITE_TIMEOUT` |
+| `UPSTREAM_TIMEOUT` | `5s` | Limit for each Open-Meteo call, retries included; twice it must be below `HTTP_WRITE_TIMEOUT` |
+| `UPSTREAM_ATTEMPT_TIMEOUT` | `2s` | Limit for one try of an Open-Meteo call |
+| `UPSTREAM_MAX_ATTEMPTS` | `3` | Tries per Open-Meteo call, including the first (1 to 10) |
+| `UPSTREAM_RETRY_BASE_DELAY` | `100ms` | Backoff before the first retry; doubles per retry |
+| `UPSTREAM_RETRY_MAX_DELAY` | `1s` | Backoff cap |
 | `OPEN_METEO_GEOCODING_URL` | `https://geocoding-api.open-meteo.com/v1/search` | Geocoding endpoint |
 | `OPEN_METEO_FORECAST_URL` | `https://api.open-meteo.com/v1/forecast` | Forecast endpoint |
 | `LOG_LEVEL` | `info` | Minimum log level: `debug`, `info`, `warn`, or `error` |
@@ -54,5 +58,6 @@ Settings are environment variables:
 - [Observability reference](docs/observability.md): metrics, logs, traces, and health endpoints.
 - [ADR 0001: weather provider](docs/adr/0001-weather-provider.md): why Open-Meteo.
 - [ADR 0002: instrumentation](docs/adr/0002-instrumentation.md): why OpenTelemetry with a Prometheus exporter.
+- [ADR 0003: upstream retries](docs/adr/0003-upstream-retries.md): which failures are retried, and how often.
 - [Prompt log](docs/prompts.txt): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -34,27 +35,23 @@ type WeatherLooker interface {
 	Lookup(ctx context.Context, location string) (weather.Report, error)
 }
 
-// InstrumentedWeatherLooker decorates a WeatherLooker with a span, outcome metrics, and
-// failure logs, so the domain code stays free of telemetry concerns.
-type InstrumentedWeatherLooker struct {
-	next           WeatherLooker
+// Instruments holds the domain-level metrics, and the tracer and logger they report with.
+type Instruments struct {
 	tracer         trace.Tracer
 	logger         *slog.Logger
 	lookupCounter  metric.Int64Counter
 	lookupDuration metric.Float64Histogram
+	retryCounter   metric.Int64Counter
 }
 
-var _ WeatherLooker = (*InstrumentedWeatherLooker)(nil)
-
-// NewInstrumentedWeatherLooker wraps next. It records:
+// NewInstruments creates the domain metrics:
 //
 //	weather.lookups          counter, by outcome
 //	weather.lookup.duration  histogram in seconds, by outcome
-//
-// and logs server-side failures with their full error, which API responses leave out.
-func NewInstrumentedWeatherLooker(
-	next WeatherLooker, meter metric.Meter, tracer trace.Tracer, logger *slog.Logger,
-) (*InstrumentedWeatherLooker, error) {
+//	upstream.retries         counter, by server.address and reason
+func NewInstruments(
+	meter metric.Meter, tracer trace.Tracer, logger *slog.Logger,
+) (*Instruments, error) {
 	lookupCounter, counterErr := meter.Int64Counter("weather.lookups",
 		metric.WithDescription("Weather lookups by outcome."),
 		metric.WithUnit("{lookup}"))
@@ -64,24 +61,57 @@ func NewInstrumentedWeatherLooker(
 		// Seconds. A lookup is two upstream calls, so the buckets run from fast answers up to
 		// the default 5s upstream timeout and beyond.
 		metric.WithExplicitBucketBoundaries(0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10))
-	if err := errors.Join(counterErr, histogramErr); err != nil {
-		return nil, fmt.Errorf("create lookup instruments: %w", err)
+	retryCounter, retryErr := meter.Int64Counter("upstream.retries",
+		metric.WithDescription("Upstream requests retried after a transient failure."),
+		metric.WithUnit("{retry}"))
+	if err := errors.Join(counterErr, histogramErr, retryErr); err != nil {
+		return nil, fmt.Errorf("create domain instruments: %w", err)
 	}
 
-	return &InstrumentedWeatherLooker{
-		next:           next,
+	return &Instruments{
 		tracer:         tracer,
 		logger:         logger,
 		lookupCounter:  lookupCounter,
 		lookupDuration: lookupDuration,
+		retryCounter:   retryCounter,
 	}, nil
+}
+
+// RecordRetry counts and logs one retry. Its signature matches retry.Observer.
+func (instruments *Instruments) RecordRetry(
+	ctx context.Context, request *http.Request, nextAttempt int, reason string,
+) {
+	instruments.retryCounter.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("server.address", request.URL.Hostname()),
+		attribute.String("reason", reason)))
+	instruments.logger.InfoContext(ctx, "retrying upstream request",
+		slog.String("host", request.URL.Host),
+		slog.String("path", request.URL.Path),
+		slog.Int("next_attempt", nextAttempt),
+		slog.String("reason", reason))
+}
+
+// InstrumentedWeatherLooker decorates a WeatherLooker with a span, outcome metrics, and
+// failure logs, so the domain code stays free of telemetry concerns.
+type InstrumentedWeatherLooker struct {
+	next        WeatherLooker
+	instruments *Instruments
+}
+
+var _ WeatherLooker = (*InstrumentedWeatherLooker)(nil)
+
+// InstrumentLooker wraps next. Server-side failures are logged with their full error, which
+// API responses leave out.
+func (instruments *Instruments) InstrumentLooker(next WeatherLooker) *InstrumentedWeatherLooker {
+	return &InstrumentedWeatherLooker{next: next, instruments: instruments}
 }
 
 // Lookup calls the wrapped looker inside a span and records its outcome and duration.
 func (looker *InstrumentedWeatherLooker) Lookup(
 	ctx context.Context, location string,
 ) (weather.Report, error) {
-	ctx, span := looker.tracer.Start(ctx, "weather.Lookup",
+	instruments := looker.instruments
+	ctx, span := instruments.tracer.Start(ctx, "weather.Lookup",
 		trace.WithAttributes(attribute.String("weather.location.query", location)))
 	defer span.End()
 
@@ -91,8 +121,8 @@ func (looker *InstrumentedWeatherLooker) Lookup(
 
 	outcome := ClassifyLookupError(err)
 	outcomeAttributes := metric.WithAttributes(outcomeAttributeKey.String(outcome))
-	looker.lookupCounter.Add(ctx, 1, outcomeAttributes)
-	looker.lookupDuration.Record(ctx, elapsedSeconds, outcomeAttributes)
+	instruments.lookupCounter.Add(ctx, 1, outcomeAttributes)
+	instruments.lookupDuration.Record(ctx, elapsedSeconds, outcomeAttributes)
 
 	span.SetAttributes(outcomeAttributeKey.String(outcome))
 	if err != nil {
@@ -100,7 +130,7 @@ func (looker *InstrumentedWeatherLooker) Lookup(
 		span.SetStatus(codes.Error, outcome)
 	}
 	if isServerSideOutcome(outcome) {
-		looker.logger.WarnContext(ctx, "weather lookup failed",
+		instruments.logger.WarnContext(ctx, "weather lookup failed",
 			slog.String("location", location),
 			slog.String(string(outcomeAttributeKey), outcome),
 			slog.String("error", err.Error()))

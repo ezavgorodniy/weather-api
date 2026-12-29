@@ -18,10 +18,12 @@ The service exposes these metrics:
 | `weather_lookup_duration_seconds` | histogram | `outcome` | Lookup time, including upstream calls |
 | `http_server_request_duration_seconds` | histogram | `http_route`, `http_request_method`, `http_response_status_code` | Inbound request time |
 | `http_client_request_duration_seconds` | histogram | `server_address`, `http_response_status_code`, `error_type` | Time per Open-Meteo call |
+| `upstream_retries_total` | counter | `server_address`, `reason` | Upstream tries repeated after a transient failure |
 | `go_*`, `process_*` | various | | Go runtime and process statistics |
 | `target_info` | gauge | `service_name` | Resource attributes |
 
-`outcome` is one of `success`, `invalid_location`, `location_not_found`, `upstream_timeout`,
+`reason` is `transport_error`, `attempt_timeout`, or `status_500`, `status_502`, `status_503`,
+or `status_504`. `outcome` is one of `success`, `invalid_location`, `location_not_found`, `upstream_timeout`,
 `upstream_unavailable`, or `error`.
 
 Useful queries:
@@ -43,7 +45,8 @@ spans. Other `OTEL_EXPORTER_OTLP_*` variables, such as headers, are honored. A l
 
 - `GET /weather/{location}`: the server span.
 - `weather.Lookup`: the domain operation, with `outcome` and the location query.
-- Two `GET` client spans: the geocoding and forecast calls, which carry `traceparent` upstream.
+- A `GET` client span per try of the geocoding and forecast calls, which carry `traceparent`
+  upstream. A retried call has one span per try.
 
 ## Logs
 
@@ -60,6 +63,7 @@ response header.
 | `request` | `info`, or `error` for 5xx | `method`, `path`, `route`, `status`, `duration_ms` |
 | `upstream request` | `debug`, or `warn` for 5xx | `method`, `host`, `path`, `status`, `duration_ms` |
 | `upstream request failed` | `warn` | `method`, `host`, `path`, `duration_ms`, `error` |
+| `retrying upstream request` | `info` | `host`, `path`, `next_attempt`, `reason` |
 | `weather lookup failed` | `warn` | `location`, `outcome`, `error`: the provider's own error text |
 | `handler panicked` | `error` | `panic`, `stack` |
 | `listening`, `stopped` | `info` | `address` |

@@ -100,7 +100,7 @@ func testDependencies(exporter sdktrace.SpanExporter) runDependencies {
 		newSpanExporter: func(context.Context, string) (sdktrace.SpanExporter, error) {
 			return exporter, nil
 		},
-		instrumentLooker: observability.NewInstrumentedWeatherLooker,
+		newInstruments: observability.NewInstruments,
 	}
 }
 
@@ -370,9 +370,9 @@ func TestRunReportsStartupFailures(t *testing.T) {
 	registryFailure.metricsRegistry = &refusingRegistry{Registry: prometheus.NewRegistry()}
 
 	instrumentFailure := testDependencies(nil)
-	instrumentFailure.instrumentLooker = func(
-		observability.WeatherLooker, metric.Meter, trace.Tracer, *slog.Logger,
-	) (*observability.InstrumentedWeatherLooker, error) {
+	instrumentFailure.newInstruments = func(
+		metric.Meter, trace.Tracer, *slog.Logger,
+	) (*observability.Instruments, error) {
 		return nil, errors.New("bad instruments")
 	}
 
@@ -530,21 +530,10 @@ func TestServeDrainsAndReportsShutdownTimeout(t *testing.T) {
 	}
 }
 
-func TestUpstreamClientUsesInstrumentedTransport(t *testing.T) {
-	var wrappedBase http.RoundTripper
-	instrumentedTransport := &http.Transport{}
-	client := newUpstreamHTTPClient(time.Second, func(base http.RoundTripper) http.RoundTripper {
-		wrappedBase = base
-		return instrumentedTransport
-	})
-
-	if client.Timeout != time.Second {
-		t.Errorf("Timeout = %s, want 1s", client.Timeout)
-	}
-	if client.Transport != instrumentedTransport {
-		t.Error("client does not use the instrumented transport")
-	}
-	if _, ok := wrappedBase.(*http.Transport); !ok {
-		t.Errorf("instrument wrapped %T, want *http.Transport", wrappedBase)
+func TestUpstreamTransportPoolsConnections(t *testing.T) {
+	transport := newUpstreamTransport()
+	if transport.MaxIdleConnsPerHost != upstreamMaxIdleConnectionsPerHost ||
+		transport.TLSHandshakeTimeout != upstreamTLSHandshakeTimeout {
+		t.Errorf("transport = %+v, want the upstream pool settings", transport)
 	}
 }

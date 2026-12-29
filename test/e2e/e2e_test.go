@@ -206,6 +206,20 @@ func TestWeatherErrors(t *testing.T) {
 	}
 }
 
+func TestTransientUpstreamFailureIsRetried(t *testing.T) {
+	skipWhenLive(t)
+
+	statusCode, body := send(t, http.MethodGet, "/weather/Flakytown")
+	if statusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 after a retry; body = %s", statusCode, body)
+	}
+
+	_, metrics := send(t, http.MethodGet, "/metrics")
+	if !strings.Contains(string(metrics), `upstream_retries_total{reason="status_503"`) {
+		t.Error("/metrics does not count the retry")
+	}
+}
+
 func TestWrongMethodIsRejected(t *testing.T) {
 	statusCode, _ := send(t, http.MethodPost, "/weather/London")
 	if statusCode != http.StatusMethodNotAllowed {
