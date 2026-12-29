@@ -41,6 +41,19 @@ The `tm` plugin comes from an internal marketplace and is enabled in
 `.claude/settings.local.json`, which is gitignored. Do not copy internal standards text into this
 public repository.
 
+`.claude/settings.local.json`:
+
+```json
+{
+  "enabledPlugins": {
+    "tm@tm-marketplace": true
+  }
+}
+```
+
+Without the plugin, follow [Effective Go](https://go.dev/doc/effective_go) and
+[Go Code Review Comments](https://go.dev/wiki/CodeReviewComments) instead.
+
 ## Commands
 
 Filled in as the tooling lands; see `Makefile` once it exists.
