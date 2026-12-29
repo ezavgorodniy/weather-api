@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/ezavgorodniy/weather-api/internal/health"
 	"github.com/ezavgorodniy/weather-api/internal/weather"
 )
 
@@ -44,13 +45,19 @@ type Instruments struct {
 	retryCounter   metric.Int64Counter
 }
 
+// HealthReporter reports the latest dependency health. health.Checker satisfies it.
+type HealthReporter interface {
+	Report() health.Report
+}
+
 // NewInstruments creates the domain metrics:
 //
 //	weather.lookups          counter, by outcome
 //	weather.lookup.duration  histogram in seconds, by outcome
 //	upstream.retries         counter, by server.address and reason
+//	dependency.up            gauge, 1 when a dependency is up, by dependency
 func NewInstruments(
-	meter metric.Meter, tracer trace.Tracer, logger *slog.Logger,
+	meter metric.Meter, tracer trace.Tracer, logger *slog.Logger, healthReporter HealthReporter,
 ) (*Instruments, error) {
 	lookupCounter, counterErr := meter.Int64Counter("weather.lookups",
 		metric.WithDescription("Weather lookups by outcome."),
@@ -64,7 +71,19 @@ func NewInstruments(
 	retryCounter, retryErr := meter.Int64Counter("upstream.retries",
 		metric.WithDescription("Upstream requests retried after a transient failure."),
 		metric.WithUnit("{retry}"))
-	if err := errors.Join(counterErr, histogramErr, retryErr); err != nil {
+	_, gaugeErr := meter.Int64ObservableGauge("dependency.up",
+		metric.WithDescription("1 when the dependency's latest health status is up, else 0."),
+		metric.WithInt64Callback(func(_ context.Context, observer metric.Int64Observer) error {
+			for name, result := range healthReporter.Report().Dependencies {
+				isUp := int64(0)
+				if result.Status == health.StatusUp {
+					isUp = 1
+				}
+				observer.Observe(isUp, metric.WithAttributes(attribute.String("dependency", name)))
+			}
+			return nil
+		}))
+	if err := errors.Join(counterErr, histogramErr, retryErr, gaugeErr); err != nil {
 		return nil, fmt.Errorf("create domain instruments: %w", err)
 	}
 
@@ -165,5 +184,25 @@ func ClassifyLookupError(err error) string {
 		return OutcomeUpstreamUnavailable
 	default:
 		return OutcomeError
+	}
+}
+
+// LogHealthTransition returns a health.Options.OnTransition callback that logs a dependency
+// going down at Warn and coming back at Info.
+func LogHealthTransition(
+	logger *slog.Logger,
+) func(ctx context.Context, name string, from, to health.Status, err error) {
+	return func(ctx context.Context, name string, from, to health.Status, err error) {
+		attributes := []slog.Attr{
+			slog.String("dependency", name),
+			slog.String("from", string(from)),
+			slog.String("to", string(to)),
+		}
+		level := slog.LevelInfo
+		if to == health.StatusDown {
+			level = slog.LevelWarn
+			attributes = append(attributes, slog.String("error", err.Error()))
+		}
+		logger.LogAttrs(ctx, level, "dependency health changed", attributes...)
 	}
 }

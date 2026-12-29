@@ -263,3 +263,33 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 func (roundTrip roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return roundTrip(request)
 }
+
+func TestHealthChecks(t *testing.T) {
+	healthy := newCannedUpstream(t, http.StatusOK, `{}`)
+	unhealthy := newCannedUpstream(t, http.StatusServiceUnavailable, "down")
+
+	if err := healthy.client().CheckGeocoding(context.Background()); err != nil {
+		t.Errorf("CheckGeocoding() healthy error = %v, want nil", err)
+	}
+	if healthy.lastRequest.URL.Query().Get("name") != probePlaceName {
+		t.Errorf("geocoding probe query = %v, want name=%s",
+			healthy.lastRequest.URL.Query(), probePlaceName)
+	}
+	if err := healthy.client().CheckForecast(context.Background()); err != nil {
+		t.Errorf("CheckForecast() healthy error = %v, want nil", err)
+	}
+	// Without unixtime the real API sends an ISO time string that the response type rejects.
+	if healthy.lastRequest.URL.Query().Get("timeformat") != "unixtime" {
+		t.Errorf("forecast probe query = %v, want timeformat=unixtime",
+			healthy.lastRequest.URL.Query())
+	}
+
+	if err := unhealthy.client().CheckGeocoding(context.Background()); err == nil ||
+		!strings.HasPrefix(err.Error(), "geocoding:") {
+		t.Errorf("CheckGeocoding() unhealthy error = %v, want a geocoding error", err)
+	}
+	if err := unhealthy.client().CheckForecast(context.Background()); err == nil ||
+		!strings.HasPrefix(err.Error(), "forecast:") {
+		t.Errorf("CheckForecast() unhealthy error = %v, want a forecast error", err)
+	}
+}

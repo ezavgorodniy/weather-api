@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/ezavgorodniy/weather-api/internal/health"
 	"github.com/ezavgorodniy/weather-api/internal/weather"
 )
 
@@ -230,7 +231,7 @@ func TestInstrumentedLookerRecordsOutcomes(t *testing.T) {
 }
 
 func TestNewInstrumentsReportsInstrumentFailure(t *testing.T) {
-	_, err := NewInstruments(failingMeter{}, nil, nil)
+	_, err := NewInstruments(failingMeter{}, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "counter refused") {
 		t.Errorf("NewInstruments() error = %v, want the instrument error", err)
 	}
@@ -252,8 +253,8 @@ func TestRecordRetryCountsAndLogs(t *testing.T) {
 
 func newTestInstruments(t *testing.T, telemetry *Telemetry, logOutput *bytes.Buffer) *Instruments {
 	t.Helper()
-	instruments, err := NewInstruments(
-		telemetry.Meter(), telemetry.Tracer(), NewLogger(logOutput, slog.LevelInfo))
+	instruments, err := NewInstruments(telemetry.Meter(), telemetry.Tracer(),
+		NewLogger(logOutput, slog.LevelInfo), &fakeHealthReporter{})
 	if err != nil {
 		t.Fatalf("NewInstruments() error = %v", err)
 	}
@@ -313,5 +314,49 @@ func TestInstrumentServerRunsMiddlewaresInsideSpanInOrder(t *testing.T) {
 	want := []string{"outer:span=true", "inner:span=true", "handler"}
 	if !slices.Equal(calls, want) {
 		t.Errorf("calls = %v, want %v", calls, want)
+	}
+}
+
+// fakeHealthReporter returns a canned report.
+type fakeHealthReporter struct {
+	report health.Report
+}
+
+func (reporter *fakeHealthReporter) Report() health.Report {
+	return reporter.report
+}
+
+func TestDependencyUpGauge(t *testing.T) {
+	telemetry := newTestTelemetry(t, nil)
+	reporter := &fakeHealthReporter{report: health.Report{
+		Dependencies: map[string]health.DependencyResult{
+			"geocoding": {Status: health.StatusUp},
+			"forecast":  {Status: health.StatusDown},
+			"other":     {Status: health.StatusUnknown},
+		},
+	}}
+	if _, err := NewInstruments(telemetry.Meter(), telemetry.Tracer(),
+		slog.New(slog.DiscardHandler), reporter); err != nil {
+		t.Fatalf("NewInstruments() error = %v", err)
+	}
+
+	assertContains(t, scrape(t, telemetry),
+		`dependency_up{dependency="geocoding"} 1`,
+		`dependency_up{dependency="forecast"} 0`,
+		`dependency_up{dependency="other"} 0`)
+}
+
+func TestLogHealthTransition(t *testing.T) {
+	logOutput := &bytes.Buffer{}
+	logTransition := LogHealthTransition(NewLogger(logOutput, slog.LevelInfo))
+
+	logTransition(context.Background(), "forecast", health.StatusUp, health.StatusDown,
+		errors.New("status 503"))
+	logTransition(context.Background(), "forecast", health.StatusDown, health.StatusUp, nil)
+
+	records := logRecords(t, logOutput)
+	if len(records) != 2 || records[0]["level"] != "WARN" || records[0]["error"] != "status 503" ||
+		records[1]["level"] != "INFO" || records[1]["to"] != "up" {
+		t.Errorf("records = %v, want a WARN with the error, then an INFO recovery", records)
 	}
 }

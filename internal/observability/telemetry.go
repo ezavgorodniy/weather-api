@@ -164,15 +164,16 @@ func (telemetry *Telemetry) Shutdown(ctx context.Context) error {
 
 // Paths excluded from server instrumentation.
 const (
-	pathHealth  = "/health"
-	pathReady   = "/ready"
-	pathMetrics = "/metrics"
+	pathLiveness = "/livez"
+	pathHealth   = "/health"
+	pathReady    = "/ready"
+	pathMetrics  = "/metrics"
 )
 
 // isApplicationRequest reports whether request is real traffic rather than a probe or scrape.
 func isApplicationRequest(request *http.Request) bool {
 	switch request.URL.Path {
-	case pathHealth, pathReady, pathMetrics:
+	case pathLiveness, pathHealth, pathReady, pathMetrics:
 		return false
 	default:
 		return true

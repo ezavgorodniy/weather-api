@@ -54,15 +54,32 @@ Errors share one shape:
 | 504 | `upstream_timeout` | Open-Meteo did not answer within `UPSTREAM_TIMEOUT` |
 | 500 | `internal_error` | Any other failure |
 
+## GET /livez
+
+Liveness. Returns `200` with `{"status":"ok"}` while the process serves HTTP. It checks
+nothing external.
+
 ## GET /health
 
-Liveness. Returns `200` with `{"status":"ok"}` while the process can serve requests. It does
-not check Open-Meteo, so an upstream outage does not get the process restarted.
+Dependency health. Returns `200` when both Open-Meteo endpoints are up, and `503` when either
+is down or not yet probed:
+
+```json
+{
+  "status": "up",
+  "dependencies": {
+    "open_meteo_geocoding": {"status": "up", "checked_at": "2026-12-29T23:43:26Z"},
+    "open_meteo_forecast": {"status": "up", "checked_at": "2026-12-29T23:43:26Z"}
+  }
+}
+```
+
+`status` is `up`, `down`, or `unknown`. A dependency's `error` holds its latest probe failure.
 
 ## GET /ready
 
-Readiness. Returns `200` with `{"status":"ok"}`, or `503` with `{"status":"draining"}` once
-shutdown has begun.
+Readiness. Returns `200` with `{"status":"ok"}`, or `503` with `{"status":"draining"}` during
+shutdown or `{"status":"dependencies_unavailable"}` while `/health` is not up.
 
 ## GET /metrics
 

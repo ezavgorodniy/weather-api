@@ -6,10 +6,11 @@ Infrastructure and Site Reliability Engineer role, so the focus is on what surro
 call: observability, failure handling, health checks, and Prometheus metrics. Reviewers and anyone
 running the service locally are the audience.
 
-It serves `GET /weather/{location}`, liveness at `GET /health`, readiness at `GET /ready`, and
-Prometheus metrics at `GET /metrics`, writes JSON logs correlated by trace and request ID, and
-exports OpenTelemetry traces when an OTLP endpoint is set.
-It shuts down gracefully on `SIGINT` and `SIGTERM`.
+It serves `GET /weather/{location}`, with liveness at `GET /livez`, Open-Meteo health at
+`GET /health`, readiness at `GET /ready`, and Prometheus metrics at `GET /metrics`. It retries
+transient upstream failures, writes JSON logs correlated by trace and request ID, exports
+OpenTelemetry traces when an OTLP endpoint is set, and shuts down gracefully on `SIGINT` and
+`SIGTERM`.
 
 ## Owner
 
@@ -24,7 +25,7 @@ You need Go 1.27 or later (`go version`) and, for `make check`,
 ```shell
 make run                               # serves on :8080
 curl -s localhost:8080/weather/London  # current weather as JSON
-curl -s localhost:8080/health          # {"status":"ok"}
+curl -s localhost:8080/health          # Open-Meteo health, probed in the background
 curl -s localhost:8080/metrics         # Prometheus metrics
 make check                             # format, vet, lint, unit tests at 100% coverage, build
 make e2e                               # end-to-end suite against a stub Open-Meteo
@@ -48,6 +49,9 @@ Settings are environment variables:
 | `UPSTREAM_RETRY_MAX_DELAY` | `1s` | Backoff cap |
 | `OPEN_METEO_GEOCODING_URL` | `https://geocoding-api.open-meteo.com/v1/search` | Geocoding endpoint |
 | `OPEN_METEO_FORECAST_URL` | `https://api.open-meteo.com/v1/forecast` | Forecast endpoint |
+| `HEALTH_CHECK_INTERVAL` | `60s` | Time between Open-Meteo health probes |
+| `HEALTH_CHECK_TIMEOUT` | `5s` | Limit for each health probe |
+| `HEALTH_CHECK_FAILURE_THRESHOLD` | `2` | Consecutive probe failures before Open-Meteo counts as down |
 | `LOG_LEVEL` | `info` | Minimum log level: `debug`, `info`, `warn`, or `error` |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | OTLP/HTTP traces URL; unset disables trace export |
 
@@ -59,5 +63,6 @@ Settings are environment variables:
 - [ADR 0001: weather provider](docs/adr/0001-weather-provider.md): why Open-Meteo.
 - [ADR 0002: instrumentation](docs/adr/0002-instrumentation.md): why OpenTelemetry with a Prometheus exporter.
 - [ADR 0003: upstream retries](docs/adr/0003-upstream-retries.md): which failures are retried, and how often.
+- [ADR 0004: health checks](docs/adr/0004-health-checks.md): what `/livez`, `/health`, and `/ready` each check.
 - [Prompt log](docs/prompts.txt): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.

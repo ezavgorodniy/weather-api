@@ -17,8 +17,9 @@ import (
 
 // Environment variables set by scripts/e2e.sh.
 const (
-	envBaseURL = "E2E_BASE_URL"
-	envLive    = "E2E_LIVE"
+	envBaseURL          = "E2E_BASE_URL"
+	envUnhealthyBaseURL = "E2E_UNHEALTHY_BASE_URL"
+	envLive             = "E2E_LIVE"
 )
 
 // requestTimeout bounds each test request; the slowest case waits for the service's
@@ -49,11 +50,12 @@ type errorBody struct {
 	} `json:"error"`
 }
 
-func baseURL(t *testing.T) string {
+// requiredEnvironment returns the value of key, failing the test when it is unset.
+func requiredEnvironment(t *testing.T, key string) string {
 	t.Helper()
-	value := os.Getenv(envBaseURL)
+	value := os.Getenv(key)
 	if value == "" {
-		t.Fatalf("%s is not set; run the suite through scripts/e2e.sh", envBaseURL)
+		t.Fatalf("%s is not set; run the suite through scripts/e2e.sh", key)
 	}
 	return value
 }
@@ -70,10 +72,16 @@ func skipWhenLive(t *testing.T) {
 	}
 }
 
-// send performs method on path and returns the status code and body.
+// send performs method on path against the healthy service.
 func send(t *testing.T, method, path string) (int, []byte) {
 	t.Helper()
-	request, err := http.NewRequest(method, baseURL(t)+path, http.NoBody)
+	return sendTo(t, requiredEnvironment(t, envBaseURL), method, path)
+}
+
+// sendTo performs method on path against baseURL and returns the status code and body.
+func sendTo(t *testing.T, baseURL, method, path string) (int, []byte) {
+	t.Helper()
+	request, err := http.NewRequest(method, baseURL+path, http.NoBody)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -97,10 +105,55 @@ func decode(t *testing.T, body []byte, target any) {
 	}
 }
 
-func TestHealth(t *testing.T) {
+func TestLiveness(t *testing.T) {
+	statusCode, body := send(t, http.MethodGet, "/livez")
+	if statusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", statusCode, body)
+	}
+}
+
+func TestHealthReportsUpstreamUp(t *testing.T) {
 	statusCode, body := send(t, http.MethodGet, "/health")
 	if statusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", statusCode, body)
+	}
+	var healthBody struct {
+		Status       string `json:"status"`
+		Dependencies map[string]struct {
+			Status string `json:"status"`
+		} `json:"dependencies"`
+	}
+	decode(t, body, &healthBody)
+	if healthBody.Status != "up" || healthBody.Dependencies["open_meteo_geocoding"].Status != "up" ||
+		healthBody.Dependencies["open_meteo_forecast"].Status != "up" {
+		t.Errorf("body = %s, want both Open-Meteo dependencies up", body)
+	}
+}
+
+func TestUnreachableUpstreamMakesServiceUnhealthyButLive(t *testing.T) {
+	unhealthyBaseURL := requiredEnvironment(t, envUnhealthyBaseURL)
+
+	// The first probe runs in the background just after startup.
+	deadline := time.Now().Add(requestTimeout)
+	statusCode, body := sendTo(t, unhealthyBaseURL, http.MethodGet, "/health")
+	for statusCode != http.StatusServiceUnavailable && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		statusCode, body = sendTo(t, unhealthyBaseURL, http.MethodGet, "/health")
+	}
+	if statusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), `"down"`) {
+		t.Errorf("GET /health = %d %s, want 503 with a down dependency", statusCode, body)
+	}
+
+	checks := map[string]int{
+		"/ready":          http.StatusServiceUnavailable,
+		"/livez":          http.StatusOK,
+		"/weather/London": http.StatusBadGateway,
+	}
+	for path, wantStatusCode := range checks {
+		statusCode, body := sendTo(t, unhealthyBaseURL, http.MethodGet, path)
+		if statusCode != wantStatusCode {
+			t.Errorf("GET %s = %d %s, want %d", path, statusCode, body, wantStatusCode)
+		}
 	}
 }
 

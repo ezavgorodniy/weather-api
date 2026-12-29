@@ -18,6 +18,7 @@ The service exposes these metrics:
 | `weather_lookup_duration_seconds` | histogram | `outcome` | Lookup time, including upstream calls |
 | `http_server_request_duration_seconds` | histogram | `http_route`, `http_request_method`, `http_response_status_code` | Inbound request time |
 | `http_client_request_duration_seconds` | histogram | `server_address`, `http_response_status_code`, `error_type` | Time per Open-Meteo call |
+| `dependency_up` | gauge | `dependency` | 1 when the dependency's latest status is up, else 0 |
 | `upstream_retries_total` | counter | `server_address`, `reason` | Upstream tries repeated after a transient failure |
 | `go_*`, `process_*` | various | | Go runtime and process statistics |
 | `target_info` | gauge | `service_name` | Resource attributes |
@@ -63,15 +64,33 @@ response header.
 | `request` | `info`, or `error` for 5xx | `method`, `path`, `route`, `status`, `duration_ms` |
 | `upstream request` | `debug`, or `warn` for 5xx | `method`, `host`, `path`, `status`, `duration_ms` |
 | `upstream request failed` | `warn` | `method`, `host`, `path`, `duration_ms`, `error` |
+| `dependency health changed` | `warn` when down, else `info` | `dependency`, `from`, `to`, `error` |
 | `retrying upstream request` | `info` | `host`, `path`, `next_attempt`, `reason` |
 | `weather lookup failed` | `warn` | `location`, `outcome`, `error`: the provider's own error text |
 | `handler panicked` | `error` | `panic`, `stack` |
 | `listening`, `stopped` | `info` | `address` |
 
-Requests to `/health`, `/ready`, and `/metrics` are not logged. Upstream query strings are left
+Requests to `/livez`, `/health`, `/ready`, and `/metrics` are not logged. Upstream query strings are left
 out of logs.
 
 ## Health
 
-`GET /health` is liveness and always returns `200` while the process runs. `GET /ready` is
-readiness and returns `503` with `{"status":"draining"}` once shutdown begins.
+The service exposes three probe endpoints, with the reasons in
+[ADR 0004](adr/0004-health-checks.md):
+
+| Endpoint | Checks | Use it for |
+|---|---|---|
+| `GET /livez` | The process serves HTTP | Docker `HEALTHCHECK`, Kubernetes liveness |
+| `GET /health` | Both Open-Meteo endpoints, probed in the background | Dashboards, uptime monitors |
+| `GET /ready` | Not draining for shutdown, and `/health` is up | Load balancers, Kubernetes readiness |
+
+Probe settings:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HEALTH_CHECK_INTERVAL` | `60s` | Time between probe rounds |
+| `HEALTH_CHECK_TIMEOUT` | `5s` | Limit for each probe; at most the interval |
+| `HEALTH_CHECK_FAILURE_THRESHOLD` | `2` | Consecutive failures before a dependency is down (1 to 10) |
+
+Each probe status change is logged as `dependency health changed`, at `warn` when a dependency
+goes down and `info` when it comes back.

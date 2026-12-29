@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/ezavgorodniy/weather-api/internal/config"
+	"github.com/ezavgorodniy/weather-api/internal/health"
 	"github.com/ezavgorodniy/weather-api/internal/httpapi"
 	"github.com/ezavgorodniy/weather-api/internal/observability"
 	"github.com/ezavgorodniy/weather-api/internal/provider/openmeteo"
@@ -42,7 +43,10 @@ type spanExporterFactory func(
 
 // instrumentsFactory creates the domain metrics.
 type instrumentsFactory func(
-	meter metric.Meter, tracer trace.Tracer, logger *slog.Logger,
+	meter metric.Meter,
+	tracer trace.Tracer,
+	logger *slog.Logger,
+	healthReporter observability.HealthReporter,
 ) (*observability.Instruments, error)
 
 // runDependencies are the collaborators Run creates for production and tests replace.
@@ -97,10 +101,12 @@ func run(
 	}()
 
 	readiness := &httpapi.Readiness{}
+	healthChecker := newHealthChecker(serviceConfig, logger)
 	handler, err := newHandler(handlerParts{
 		serviceConfig:  serviceConfig,
 		telemetry:      telemetry,
 		readiness:      readiness,
+		healthChecker:  healthChecker,
 		logger:         logger,
 		newInstruments: dependencies.newInstruments,
 	})
@@ -114,6 +120,19 @@ func run(
 		return fmt.Errorf("listen on %q: %w", serviceConfig.HTTPAddress, err)
 	}
 	logger.InfoContext(ctx, "listening", slog.String("address", listener.Addr().String()))
+
+	// Probing runs for as long as the server does, and has stopped before telemetry shuts
+	// down so its last results are not lost.
+	checkerContext, stopChecker := context.WithCancel(ctx)
+	checkerStopped := make(chan struct{})
+	go func() {
+		defer close(checkerStopped)
+		healthChecker.Run(checkerContext)
+	}()
+	defer func() {
+		stopChecker()
+		<-checkerStopped
+	}()
 
 	serveErr := NewServer(serviceConfig, handler, readiness).Serve(ctx, listener)
 	logger.InfoContext(ctx, "stopped")
@@ -146,6 +165,7 @@ type handlerParts struct {
 	serviceConfig  config.Config
 	telemetry      *observability.Telemetry
 	readiness      *httpapi.Readiness
+	healthChecker  *health.Checker
 	logger         *slog.Logger
 	newInstruments instrumentsFactory
 }
@@ -153,8 +173,8 @@ type handlerParts struct {
 // newHandler builds the dependency graph behind the HTTP routes and wraps it in middleware.
 // Request order: tracing span, request ID, access log, panic recovery, route tracking, mux.
 func newHandler(parts handlerParts) (http.Handler, error) {
-	instruments, err := parts.newInstruments(
-		parts.telemetry.Meter(), parts.telemetry.Tracer(), parts.logger)
+	instruments, err := parts.newInstruments(parts.telemetry.Meter(), parts.telemetry.Tracer(),
+		parts.logger, parts.healthChecker)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +202,7 @@ func newHandler(parts handlerParts) (http.Handler, error) {
 	router := httpapi.NewRouter(httpapi.Dependencies{
 		WeatherLooker:  instrumentedLooker,
 		Readiness:      parts.readiness,
+		Health:         parts.healthChecker,
 		MetricsHandler: parts.telemetry.MetricsHandler(),
 	})
 	return parts.telemetry.InstrumentServer(serviceName, router,
@@ -189,6 +210,31 @@ func newHandler(parts handlerParts) (http.Handler, error) {
 		observability.AccessLog(parts.logger),
 		httpapi.Recover(parts.logger),
 	), nil
+}
+
+// Dependency names in health reports and the dependency_up metric.
+const (
+	dependencyGeocoding = "open_meteo_geocoding"
+	dependencyForecast  = "open_meteo_forecast"
+)
+
+// newHealthChecker probes both Open-Meteo endpoints through a client of its own, with no
+// retries, so health reflects what the upstream is doing rather than what retries hide.
+func newHealthChecker(serviceConfig config.Config, logger *slog.Logger) *health.Checker {
+	probeClient := openmeteo.NewClient(
+		&http.Client{Timeout: serviceConfig.HealthCheckTimeout, Transport: newUpstreamTransport()},
+		serviceConfig.GeocodingURL,
+		serviceConfig.ForecastURL,
+	)
+	return health.NewChecker([]health.Check{
+		{Name: dependencyGeocoding, Probe: probeClient.CheckGeocoding},
+		{Name: dependencyForecast, Probe: probeClient.CheckForecast},
+	}, health.Options{
+		Interval:         serviceConfig.HealthCheckInterval,
+		Timeout:          serviceConfig.HealthCheckTimeout,
+		FailureThreshold: serviceConfig.HealthCheckThreshold,
+		OnTransition:     observability.LogHealthTransition(logger),
+	})
 }
 
 // newUpstreamTransport returns the connection-level transport for upstream calls. It is

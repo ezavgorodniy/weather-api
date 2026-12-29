@@ -32,6 +32,10 @@ const (
 	EnvUpstreamMaxAttempts    = "UPSTREAM_MAX_ATTEMPTS"
 	EnvUpstreamRetryBaseDelay = "UPSTREAM_RETRY_BASE_DELAY"
 	EnvUpstreamRetryMaxDelay  = "UPSTREAM_RETRY_MAX_DELAY"
+
+	EnvHealthCheckInterval  = "HEALTH_CHECK_INTERVAL"
+	EnvHealthCheckTimeout   = "HEALTH_CHECK_TIMEOUT"
+	EnvHealthCheckThreshold = "HEALTH_CHECK_FAILURE_THRESHOLD"
 )
 
 // Defaults applied when an environment variable is unset or empty.
@@ -51,12 +55,20 @@ const (
 	DefaultUpstreamMaxAttempts    = 3
 	DefaultUpstreamRetryBaseDelay = 100 * time.Millisecond
 	DefaultUpstreamRetryMaxDelay  = time.Second
+
+	// DefaultHealthCheckInterval keeps probing at about 2,900 calls a day across both
+	// Open-Meteo endpoints, well inside the free tier's 10,000.
+	DefaultHealthCheckInterval  = 60 * time.Second
+	DefaultHealthCheckTimeout   = 5 * time.Second
+	DefaultHealthCheckThreshold = 2
 )
 
 // Limits on configuration values.
 const (
 	// maxUpstreamAttempts caps retries so a misconfiguration cannot multiply upstream load.
 	maxUpstreamAttempts = 10
+	// maxHealthCheckThreshold caps how long an outage can go unreported.
+	maxHealthCheckThreshold = 10
 	// upstreamCallsPerLookup is how many upstream calls one lookup makes in sequence
 	// (geocoding, then forecast), so their combined budget must fit in the write timeout.
 	upstreamCallsPerLookup = 2
@@ -97,6 +109,12 @@ type Config struct {
 	UpstreamRetryBaseDelay time.Duration
 	// UpstreamRetryMaxDelay caps the backoff between retries.
 	UpstreamRetryMaxDelay time.Duration
+	// HealthCheckInterval is the time between dependency probe rounds.
+	HealthCheckInterval time.Duration
+	// HealthCheckTimeout bounds each dependency probe. It is at most HealthCheckInterval.
+	HealthCheckTimeout time.Duration
+	// HealthCheckThreshold is how many consecutive probe failures mark a dependency down.
+	HealthCheckThreshold int
 	// OTLPTracesEndpoint is where spans are exported. Empty disables trace export.
 	OTLPTracesEndpoint string
 	// LogLevel is the minimum level logged: debug, info, warn, or error.
@@ -190,6 +208,16 @@ func Load(lookupEnvironment LookupEnvFunc) (Config, error) {
 			defaultValue:   DefaultUpstreamRetryMaxDelay,
 			target:         &loadedConfig.UpstreamRetryMaxDelay,
 		},
+		{
+			environmentKey: EnvHealthCheckInterval,
+			defaultValue:   DefaultHealthCheckInterval,
+			target:         &loadedConfig.HealthCheckInterval,
+		},
+		{
+			environmentKey: EnvHealthCheckTimeout,
+			defaultValue:   DefaultHealthCheckTimeout,
+			target:         &loadedConfig.HealthCheckTimeout,
+		},
 	}
 
 	for _, setting := range durationSettings {
@@ -217,11 +245,34 @@ func Load(lookupEnvironment LookupEnvFunc) (Config, error) {
 		}
 	}
 
-	maxAttempts, err := attemptsOrDefault(lookupEnvironment)
-	if err != nil {
-		validationErrors = append(validationErrors, err)
+	integerSettings := []struct {
+		environmentKey string
+		defaultValue   int
+		maximum        int
+		target         *int
+	}{
+		{
+			environmentKey: EnvUpstreamMaxAttempts,
+			defaultValue:   DefaultUpstreamMaxAttempts,
+			maximum:        maxUpstreamAttempts,
+			target:         &loadedConfig.UpstreamMaxAttempts,
+		},
+		{
+			environmentKey: EnvHealthCheckThreshold,
+			defaultValue:   DefaultHealthCheckThreshold,
+			maximum:        maxHealthCheckThreshold,
+			target:         &loadedConfig.HealthCheckThreshold,
+		},
 	}
-	loadedConfig.UpstreamMaxAttempts = maxAttempts
+	for _, setting := range integerSettings {
+		parsedValue, err := boundedIntegerOrDefault(lookupEnvironment,
+			setting.environmentKey, setting.defaultValue, setting.maximum)
+		if err != nil {
+			validationErrors = append(validationErrors, err)
+			continue
+		}
+		*setting.target = parsedValue
+	}
 
 	if len(validationErrors) == 0 {
 		validationErrors = append(validationErrors, validateTimeoutOrdering(loadedConfig)...)
@@ -277,21 +328,23 @@ func validateHTTPURL(rawURL string) error {
 	return nil
 }
 
-// attemptsOrDefault parses UPSTREAM_MAX_ATTEMPTS as an integer from 1 to maxUpstreamAttempts.
-func attemptsOrDefault(lookupEnvironment LookupEnvFunc) (int, error) {
-	rawValue := stringOrDefault(lookupEnvironment, EnvUpstreamMaxAttempts, "")
+// boundedIntegerOrDefault parses the environment value for key as an integer from 1 to
+// maximum, or returns defaultValue when unset or empty.
+func boundedIntegerOrDefault(
+	lookupEnvironment LookupEnvFunc, key string, defaultValue, maximum int,
+) (int, error) {
+	rawValue := stringOrDefault(lookupEnvironment, key, "")
 	if rawValue == "" {
-		return DefaultUpstreamMaxAttempts, nil
+		return defaultValue, nil
 	}
-	attempts, err := strconv.Atoi(rawValue)
+	parsedValue, err := strconv.Atoi(rawValue)
 	if err != nil {
-		return 0, fmt.Errorf("%s: %w", EnvUpstreamMaxAttempts, err)
+		return 0, fmt.Errorf("%s: %w", key, err)
 	}
-	if attempts < 1 || attempts > maxUpstreamAttempts {
-		return 0, fmt.Errorf("%s: must be from 1 to %d, got %d",
-			EnvUpstreamMaxAttempts, maxUpstreamAttempts, attempts)
+	if parsedValue < 1 || parsedValue > maximum {
+		return 0, fmt.Errorf("%s: must be from 1 to %d, got %d", key, maximum, parsedValue)
 	}
-	return attempts, nil
+	return parsedValue, nil
 }
 
 // validateTimeoutOrdering checks that each budget fits inside the one that contains it.
@@ -307,6 +360,11 @@ func validateTimeoutOrdering(loadedConfig Config) []error {
 			"%d x %s (%s) must be shorter than %s (%s)", upstreamCallsPerLookup,
 			EnvUpstreamTimeout, loadedConfig.UpstreamTimeout,
 			EnvHTTPWriteTimeout, loadedConfig.HTTPWriteTimeout))
+	}
+	if loadedConfig.HealthCheckTimeout > loadedConfig.HealthCheckInterval {
+		orderingErrors = append(orderingErrors, fmt.Errorf("%s (%s) must not exceed %s (%s)",
+			EnvHealthCheckTimeout, loadedConfig.HealthCheckTimeout,
+			EnvHealthCheckInterval, loadedConfig.HealthCheckInterval))
 	}
 	return orderingErrors
 }

@@ -229,11 +229,15 @@ func TestRunServesEveryEndpoint(t *testing.T) {
 		config.EnvOTLPTracesEndpoint: "http://collector.invalid/v1/traces",
 	}, testDependencies(spanExporter))
 
-	if statusCode, _ := get(t, service.baseURL+"/health"); statusCode != http.StatusOK {
-		t.Errorf("GET /health status = %d, want 200", statusCode)
+	if statusCode, _ := get(t, service.baseURL+"/livez"); statusCode != http.StatusOK {
+		t.Errorf("GET /livez status = %d, want 200", statusCode)
 	}
-	if statusCode, _ := get(t, service.baseURL+"/ready"); statusCode != http.StatusOK {
-		t.Errorf("GET /ready status = %d, want 200", statusCode)
+	// The first probe round runs in the background right after startup.
+	waitForStatus(t, service.baseURL+"/ready", http.StatusOK)
+	statusCode, healthBody := get(t, service.baseURL+"/health")
+	if statusCode != http.StatusOK || !strings.Contains(healthBody, `"open_meteo_forecast"`) {
+		t.Errorf("GET /health = %d %s, want 200 listing open_meteo_forecast",
+			statusCode, healthBody)
 	}
 
 	statusCode, body := get(t, service.baseURL+"/weather/London")
@@ -264,6 +268,7 @@ func TestRunServesEveryEndpoint(t *testing.T) {
 		`http_route="/weather/{location}"`,
 		`http_client_request_duration_seconds_count{`,
 		`go_goroutines`,
+		`dependency_up{dependency="open_meteo_geocoding"} 1`,
 	} {
 		if !strings.Contains(metrics, wantMetric) {
 			t.Errorf("/metrics does not contain %q", wantMetric)
@@ -336,6 +341,48 @@ func assertWeatherRequestLogged(t *testing.T, service *runningService) {
 	t.Errorf("no access log line for request e2e-request-42 in %q", service.output.String())
 }
 
+// waitForStatus polls url until it answers wantStatusCode.
+func waitForStatus(t *testing.T, url string, wantStatusCode int) {
+	t.Helper()
+	deadline := time.Now().Add(testWaitTimeout)
+	for {
+		statusCode, body := get(t, url)
+		if statusCode == wantStatusCode {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET %s = %d %s, want %d", url, statusCode, body, wantStatusCode)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRunReportsUnreachableUpstreamAsUnhealthy(t *testing.T) {
+	unreachable := listenOnLoopback(t)
+	unreachableURL := "http://" + unreachable.Addr().String()
+	_ = unreachable.Close()
+
+	service := startService(t, map[string]string{
+		config.EnvGeocodingURL:         unreachableURL + "/search",
+		config.EnvForecastURL:          unreachableURL + "/forecast",
+		config.EnvHealthCheckThreshold: "1",
+	}, testDependencies(nil))
+
+	waitForStatus(t, service.baseURL+"/health", http.StatusServiceUnavailable)
+	if statusCode, _ := get(t, service.baseURL+"/ready"); statusCode != http.StatusServiceUnavailable {
+		t.Errorf("GET /ready status = %d, want 503 while upstream is down", statusCode)
+	}
+	if statusCode, _ := get(t, service.baseURL+"/livez"); statusCode != http.StatusOK {
+		t.Errorf("GET /livez status = %d, want 200: liveness ignores upstream", statusCode)
+	}
+	if !strings.Contains(service.output.String(), "dependency health changed") {
+		t.Error("the transition to down was not logged")
+	}
+	if err := service.stop(t); err != nil {
+		t.Errorf("run() error = %v, want nil", err)
+	}
+}
+
 func TestRunWithoutTraceEndpointDoesNotCreateExporter(t *testing.T) {
 	dependencies := testDependencies(nil)
 	dependencies.newSpanExporter = func(context.Context, string) (sdktrace.SpanExporter, error) {
@@ -371,7 +418,7 @@ func TestRunReportsStartupFailures(t *testing.T) {
 
 	instrumentFailure := testDependencies(nil)
 	instrumentFailure.newInstruments = func(
-		metric.Meter, trace.Tracer, *slog.Logger,
+		metric.Meter, trace.Tracer, *slog.Logger, observability.HealthReporter,
 	) (*observability.Instruments, error) {
 		return nil, errors.New("bad instruments")
 	}

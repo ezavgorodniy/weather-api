@@ -134,7 +134,12 @@ func (handler *forecastHandler) ServeHTTP(
 			return
 		}
 	}
-	_, _ = fmt.Fprintf(responseWriter, `{"current":{"time":%d,"temperature_2m":11.0,`+
+	// Like the real API, times are ISO 8601 strings unless Unix seconds are requested.
+	observationTime := `"` + time.Unix(observationUnixTime, 0).UTC().Format("2006-01-02T15:04") + `"`
+	if request.URL.Query().Get("timeformat") == "unixtime" {
+		observationTime = fmt.Sprint(observationUnixTime)
+	}
+	_, _ = fmt.Fprintf(responseWriter, `{"current":{"time":%s,"temperature_2m":11.0,`+
 		`"relative_humidity_2m":77,"apparent_temperature":7.3,"weather_code":3,`+
-		`"wind_speed_10m":20.5,"wind_direction_10m":228}}`, observationUnixTime)
+		`"wind_speed_10m":20.5,"wind_direction_10m":228}}`, observationTime)
 }

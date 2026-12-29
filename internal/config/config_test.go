@@ -36,6 +36,9 @@ func TestLoadAppliesDefaultsWhenEnvironmentIsEmpty(t *testing.T) {
 		UpstreamMaxAttempts:    DefaultUpstreamMaxAttempts,
 		UpstreamRetryBaseDelay: DefaultUpstreamRetryBaseDelay,
 		UpstreamRetryMaxDelay:  DefaultUpstreamRetryMaxDelay,
+		HealthCheckInterval:    DefaultHealthCheckInterval,
+		HealthCheckTimeout:     DefaultHealthCheckTimeout,
+		HealthCheckThreshold:   DefaultHealthCheckThreshold,
 	}
 	if loadedConfig != want {
 		t.Errorf("Load() = %+v, want %+v", loadedConfig, want)
@@ -75,6 +78,9 @@ func TestLoadReadsEveryOverride(t *testing.T) {
 		EnvUpstreamMaxAttempts:    "5",
 		EnvUpstreamRetryBaseDelay: "50ms",
 		EnvUpstreamRetryMaxDelay:  "400ms",
+		EnvHealthCheckInterval:    "30s",
+		EnvHealthCheckTimeout:     "3s",
+		EnvHealthCheckThreshold:   "4",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v, want nil", err)
@@ -96,6 +102,9 @@ func TestLoadReadsEveryOverride(t *testing.T) {
 		UpstreamMaxAttempts:    5,
 		UpstreamRetryBaseDelay: 50 * time.Millisecond,
 		UpstreamRetryMaxDelay:  400 * time.Millisecond,
+		HealthCheckInterval:    30 * time.Second,
+		HealthCheckTimeout:     3 * time.Second,
+		HealthCheckThreshold:   4,
 	}
 	if loadedConfig != want {
 		t.Errorf("Load() = %+v, want %+v", loadedConfig, want)
@@ -191,7 +200,15 @@ func TestLoadRequiresBudgetsToNest(t *testing.T) {
 				EnvUpstreamAttemptTimeout: "6s",
 				EnvUpstreamTimeout:        "5s",
 			},
-			wantErrorContain: "must not exceed",
+			wantErrorContain: "UPSTREAM_ATTEMPT_TIMEOUT (6s) must not exceed",
+		},
+		{
+			name: "health probe longer than its interval",
+			environment: map[string]string{
+				EnvHealthCheckTimeout:  "10s",
+				EnvHealthCheckInterval: "5s",
+			},
+			wantErrorContain: "HEALTH_CHECK_TIMEOUT (10s) must not exceed",
 		},
 	}
 	for _, testCase := range testCases {
@@ -204,12 +221,13 @@ func TestLoadRequiresBudgetsToNest(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsInvalidMaxAttempts(t *testing.T) {
-	for _, rawValue := range []string{"three", "0", "11"} {
-		_, err := Load(fakeEnvironment(map[string]string{EnvUpstreamMaxAttempts: rawValue}))
-		if err == nil || !strings.Contains(err.Error(), EnvUpstreamMaxAttempts) {
-			t.Errorf("Load(%q) error = %v, want an error naming %s",
-				rawValue, err, EnvUpstreamMaxAttempts)
+func TestLoadRejectsInvalidIntegers(t *testing.T) {
+	for _, key := range []string{EnvUpstreamMaxAttempts, EnvHealthCheckThreshold} {
+		for _, rawValue := range []string{"three", "0", "11"} {
+			_, err := Load(fakeEnvironment(map[string]string{key: rawValue}))
+			if err == nil || !strings.Contains(err.Error(), key) {
+				t.Errorf("Load(%s=%q) error = %v, want an error naming %s", key, rawValue, err, key)
+			}
 		}
 	}
 }

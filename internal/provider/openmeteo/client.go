@@ -137,6 +137,40 @@ func (client *Client) CurrentConditions(
 	}, nil
 }
 
+// Probe locations for health checks: a place that always exists, and coordinates that are
+// always valid.
+const (
+	probePlaceName = "London"
+	probeLatitude  = "0"
+	probeLongitude = "0"
+)
+
+// CheckGeocoding returns nil when the geocoding API answers a known query successfully.
+func (client *Client) CheckGeocoding(ctx context.Context) error {
+	var response geocodingResponse
+	query := url.Values{"name": {probePlaceName}, "count": {"1"}}
+	if err := client.getJSON(ctx, client.geocodingURL, query, &response); err != nil {
+		return fmt.Errorf("geocoding: %w", err)
+	}
+	return nil
+}
+
+// CheckForecast returns nil when the forecast API answers a minimal query successfully.
+func (client *Client) CheckForecast(ctx context.Context) error {
+	var response forecastResponse
+	// Same time format as CurrentConditions, because the response decodes into the same type.
+	query := url.Values{
+		"latitude":   {probeLatitude},
+		"longitude":  {probeLongitude},
+		"current":    {"temperature_2m"},
+		"timeformat": {"unixtime"},
+	}
+	if err := client.getJSON(ctx, client.forecastURL, query, &response); err != nil {
+		return fmt.Errorf("forecast: %w", err)
+	}
+	return nil
+}
+
 // getJSON sends a GET to endpointURL with query and decodes a 2xx JSON body into target.
 // Every failure wraps weather.ErrUpstreamTimeout or weather.ErrUpstreamUnavailable.
 func (client *Client) getJSON(

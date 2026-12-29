@@ -8,11 +8,16 @@
 #   E2E_LIVE=1          use the real Open-Meteo instead of the stub
 #   SERVICE_ADDRESS     where the service listens (default 127.0.0.1:18080)
 #   STUB_ADDRESS        where the stub listens (default 127.0.0.1:18081)
+#   UNHEALTHY_ADDRESS   where a second service whose upstream is unreachable listens
+#                       (default 127.0.0.1:18082)
 set -euo pipefail
 
 readonly repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly service_address="${SERVICE_ADDRESS:-127.0.0.1:18080}"
 readonly stub_address="${STUB_ADDRESS:-127.0.0.1:18081}"
+readonly unhealthy_address="${UNHEALTHY_ADDRESS:-127.0.0.1:18082}"
+# Nothing listens on port 1, so connections to it are refused at once.
+readonly unreachable_upstream="http://127.0.0.1:1"
 readonly live_mode="${E2E_LIVE:-0}"
 readonly work_directory="$(mktemp -d)"
 readonly startup_attempts=50
@@ -37,11 +42,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# wait_for_http polls url until it answers, so tests never race the server start.
+# wait_for_http polls url until it answers with a 2xx status, so tests never race the server
+# start or its first health probe.
 wait_for_http() {
   local url=$1
   for ((attempt = 1; attempt <= startup_attempts; attempt++)); do
-    if curl --silent --output /dev/null "${url}"; then
+    if curl --silent --fail --output /dev/null "${url}"; then
       return 0
     fi
     sleep 0.1
@@ -80,7 +86,17 @@ fi
 env "${service_environment[@]}" "${work_directory}/weather-api" \
   >"${work_directory}/service.log" 2>&1 &
 process_ids+=($!)
-wait_for_http "http://${service_address}/health"
+wait_for_http "http://${service_address}/ready"
 
-E2E_BASE_URL="http://${service_address}" E2E_LIVE="${live_mode}" \
+env "HTTP_ADDRESS=${unhealthy_address}" \
+  "OPEN_METEO_GEOCODING_URL=${unreachable_upstream}/v1/search" \
+  "OPEN_METEO_FORECAST_URL=${unreachable_upstream}/v1/forecast" \
+  "HEALTH_CHECK_FAILURE_THRESHOLD=1" \
+  "${work_directory}/weather-api" >"${work_directory}/unhealthy-service.log" 2>&1 &
+process_ids+=($!)
+wait_for_http "http://${unhealthy_address}/livez"
+
+E2E_BASE_URL="http://${service_address}" \
+  E2E_UNHEALTHY_BASE_URL="http://${unhealthy_address}" \
+  E2E_LIVE="${live_mode}" \
   go test -tags e2e -count=1 -v ./test/e2e/
