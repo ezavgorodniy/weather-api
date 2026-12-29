@@ -2,17 +2,28 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/metric"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/ezavgorodniy/weather-api/internal/config"
 	"github.com/ezavgorodniy/weather-api/internal/httpapi"
+	"github.com/ezavgorodniy/weather-api/internal/observability"
 	"github.com/ezavgorodniy/weather-api/internal/provider/openmeteo"
 	"github.com/ezavgorodniy/weather-api/internal/weather"
 )
+
+// serviceName identifies the service in telemetry.
+const serviceName = "weather-api"
 
 // Connection-pool settings for upstream calls. Every lookup goes to the same two hosts, so
 // keeping a few idle connections per host avoids a TLS handshake on most requests.
@@ -23,10 +34,67 @@ const (
 	upstreamTLSHandshakeTimeout       = 5 * time.Second
 )
 
+// spanExporterFactory creates the exporter that ships spans to endpointURL.
+type spanExporterFactory func(
+	ctx context.Context, endpointURL string) (sdktrace.SpanExporter, error)
+
+// lookerInstrumenter decorates a weather looker with telemetry.
+type lookerInstrumenter func(
+	next observability.WeatherLooker, meter metric.Meter, tracer trace.Tracer,
+) (*observability.InstrumentedWeatherLooker, error)
+
+// runDependencies are the collaborators Run creates for production and tests replace.
+type runDependencies struct {
+	metricsRegistry  observability.MetricsRegistry
+	newSpanExporter  spanExporterFactory
+	instrumentLooker lookerInstrumenter
+}
+
 // Run loads configuration through lookupEnvironment, starts the HTTP server, and blocks
 // until ctx is cancelled and the server has shut down. Status lines go to output.
 func Run(ctx context.Context, lookupEnvironment config.LookupEnvFunc, output io.Writer) error {
+	return run(ctx, lookupEnvironment, output, runDependencies{
+		metricsRegistry:  prometheus.NewRegistry(),
+		newSpanExporter:  newOTLPSpanExporter,
+		instrumentLooker: observability.NewInstrumentedWeatherLooker,
+	})
+}
+
+// newOTLPSpanExporter ships spans over OTLP/HTTP. Other OTEL_EXPORTER_OTLP_* variables, such
+// as headers and compression, are read by the exporter itself.
+func newOTLPSpanExporter(
+	ctx context.Context, endpointURL string,
+) (sdktrace.SpanExporter, error) {
+	return otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpointURL))
+}
+
+func run(
+	ctx context.Context,
+	lookupEnvironment config.LookupEnvFunc,
+	output io.Writer,
+	dependencies runDependencies,
+) (runErr error) {
 	serviceConfig, err := config.Load(lookupEnvironment)
+	if err != nil {
+		return err
+	}
+
+	telemetry, err := newTelemetry(ctx, serviceConfig, dependencies)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Runs after the server has stopped, so the final spans and metrics are flushed.
+		shutdownContext, cancelShutdown := context.WithTimeout(
+			context.WithoutCancel(ctx), serviceConfig.ShutdownTimeout)
+		defer cancelShutdown()
+		if err := telemetry.Shutdown(shutdownContext); err != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("telemetry shutdown: %w", err))
+		}
+	}()
+
+	readiness := &httpapi.Readiness{}
+	handler, err := newHandler(serviceConfig, telemetry, readiness, dependencies.instrumentLooker)
 	if err != nil {
 		return err
 	}
@@ -38,33 +106,73 @@ func Run(ctx context.Context, lookupEnvironment config.LookupEnvFunc, output io.
 	}
 	_, _ = fmt.Fprintf(output, "listening on %s\n", listener.Addr())
 
-	return NewServer(serviceConfig, newRouter(serviceConfig)).Serve(ctx, listener)
+	return NewServer(serviceConfig, handler, readiness).Serve(ctx, listener)
 }
 
-// newRouter builds the dependency graph behind the HTTP routes.
-func newRouter(serviceConfig config.Config) http.Handler {
+// newTelemetry builds the metric and trace pipelines, exporting spans only when an OTLP
+// endpoint is configured.
+func newTelemetry(
+	ctx context.Context, serviceConfig config.Config, dependencies runDependencies,
+) (*observability.Telemetry, error) {
+	var spanExporter sdktrace.SpanExporter
+	if serviceConfig.OTLPTracesEndpoint != "" {
+		exporter, err := dependencies.newSpanExporter(ctx, serviceConfig.OTLPTracesEndpoint)
+		if err != nil {
+			return nil, fmt.Errorf("span exporter: %w", err)
+		}
+		spanExporter = exporter
+	}
+
+	return observability.NewTelemetry(observability.TelemetryOptions{
+		ServiceName:  serviceName,
+		Registry:     dependencies.metricsRegistry,
+		SpanExporter: spanExporter,
+	})
+}
+
+// newHandler builds the dependency graph behind the HTTP routes and instruments it.
+func newHandler(
+	serviceConfig config.Config,
+	telemetry *observability.Telemetry,
+	readiness *httpapi.Readiness,
+	instrumentLooker lookerInstrumenter,
+) (http.Handler, error) {
 	openMeteoClient := openmeteo.NewClient(
-		newUpstreamHTTPClient(serviceConfig.UpstreamTimeout),
+		newUpstreamHTTPClient(serviceConfig.UpstreamTimeout, telemetry.InstrumentTransport),
 		serviceConfig.GeocodingURL,
 		serviceConfig.ForecastURL,
 	)
 	weatherService := weather.NewService(openMeteoClient, openMeteoClient)
-	return httpapi.NewRouter(weatherService)
+
+	instrumentedLooker, err := instrumentLooker(
+		weatherService, telemetry.Meter(), telemetry.Tracer())
+	if err != nil {
+		return nil, err
+	}
+
+	router := httpapi.NewRouter(httpapi.Dependencies{
+		WeatherLooker:  instrumentedLooker,
+		Readiness:      readiness,
+		MetricsHandler: telemetry.MetricsHandler(),
+	})
+	return telemetry.InstrumentServer(serviceName, router), nil
 }
 
 // newUpstreamHTTPClient returns a client whose Timeout bounds each upstream call end to end.
 // The transport is built explicitly rather than cloned from http.DefaultTransport so that
-// no other package can change its behavior.
-func newUpstreamHTTPClient(timeout time.Duration) *http.Client {
+// no other package can change its behavior; instrument wraps it with telemetry.
+func newUpstreamHTTPClient(
+	timeout time.Duration, instrument func(http.RoundTripper) http.RoundTripper,
+) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
-		Transport: &http.Transport{
+		Transport: instrument(&http.Transport{
 			Proxy:               http.ProxyFromEnvironment,
 			ForceAttemptHTTP2:   true,
 			MaxIdleConns:        upstreamMaxIdleConnections,
 			MaxIdleConnsPerHost: upstreamMaxIdleConnectionsPerHost,
 			IdleConnTimeout:     upstreamIdleConnectionTimeout,
 			TLSHandshakeTimeout: upstreamTLSHandshakeTimeout,
-		},
+		}),
 	}
 }

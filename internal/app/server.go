@@ -11,15 +11,21 @@ import (
 	"github.com/ezavgorodniy/weather-api/internal/config"
 )
 
+// Drainer is told when shutdown begins, so readiness can report the service is going away.
+type Drainer interface {
+	StartDraining()
+}
+
 // Server runs an HTTP handler on a listener and shuts it down gracefully.
 type Server struct {
 	httpServer      *http.Server
 	shutdownTimeout time.Duration
+	drainer         Drainer
 }
 
 // NewServer builds a Server for handler with the timeouts from serviceConfig. Every timeout
 // is set explicitly because the net/http zero values mean "wait forever".
-func NewServer(serviceConfig config.Config, handler http.Handler) *Server {
+func NewServer(serviceConfig config.Config, handler http.Handler, drainer Drainer) *Server {
 	return &Server{
 		httpServer: &http.Server{
 			Handler:           handler,
@@ -29,12 +35,13 @@ func NewServer(serviceConfig config.Config, handler http.Handler) *Server {
 			IdleTimeout:       serviceConfig.HTTPIdleTimeout,
 		},
 		shutdownTimeout: serviceConfig.ShutdownTimeout,
+		drainer:         drainer,
 	}
 }
 
-// Serve accepts connections on listener until ctx is cancelled, then stops accepting new
-// connections and waits up to the shutdown timeout for in-flight requests to finish.
-// It returns nil after a clean shutdown.
+// Serve accepts connections on listener until ctx is cancelled, then marks the service as
+// draining, stops accepting new connections, and waits up to the shutdown timeout for
+// in-flight requests to finish. It returns nil after a clean shutdown.
 func (server *Server) Serve(ctx context.Context, listener net.Listener) error {
 	// Buffered so the serving goroutine can always deliver its result and exit, even when
 	// Serve has already returned because of shutdown.
@@ -49,6 +56,7 @@ func (server *Server) Serve(ctx context.Context, listener net.Listener) error {
 		return fmt.Errorf("serve: %w", err)
 	case <-ctx.Done():
 	}
+	server.drainer.StartDraining()
 
 	// The parent context is already cancelled, so shutdown gets a fresh deadline that keeps
 	// the parent's values but not its cancellation.

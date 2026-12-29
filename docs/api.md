@@ -58,3 +58,12 @@ Errors share one shape:
 
 Liveness. Returns `200` with `{"status":"ok"}` while the process can serve requests. It does
 not check Open-Meteo, so an upstream outage does not get the process restarted.
+
+## GET /ready
+
+Readiness. Returns `200` with `{"status":"ok"}`, or `503` with `{"status":"draining"}` once
+shutdown has begun.
+
+## GET /metrics
+
+Prometheus text exposition. See the [observability reference](observability.md).

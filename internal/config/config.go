@@ -21,6 +21,9 @@ const (
 	EnvGeocodingURL          = "OPEN_METEO_GEOCODING_URL"
 	EnvForecastURL           = "OPEN_METEO_FORECAST_URL"
 	EnvUpstreamTimeout       = "UPSTREAM_TIMEOUT"
+	// EnvOTLPTracesEndpoint is the OpenTelemetry-standard variable for the OTLP/HTTP traces
+	// URL, such as http://localhost:4318/v1/traces.
+	EnvOTLPTracesEndpoint = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
 )
 
 // Defaults applied when an environment variable is unset or empty.
@@ -63,6 +66,8 @@ type Config struct {
 	// It must be shorter than HTTPWriteTimeout so the client gets a 504, not a dropped
 	// connection.
 	UpstreamTimeout time.Duration
+	// OTLPTracesEndpoint is where spans are exported. Empty disables trace export.
+	OTLPTracesEndpoint string
 }
 
 // durationSetting ties one environment variable to the Config field it populates.
@@ -147,6 +152,14 @@ func Load(lookupEnvironment LookupEnvFunc) (Config, error) {
 			continue
 		}
 		*setting.target = parsedDuration
+	}
+
+	loadedConfig.OTLPTracesEndpoint = stringOrDefault(lookupEnvironment, EnvOTLPTracesEndpoint, "")
+	if loadedConfig.OTLPTracesEndpoint != "" {
+		if err := validateHTTPURL(loadedConfig.OTLPTracesEndpoint); err != nil {
+			validationErrors = append(validationErrors,
+				fmt.Errorf("%s: %w", EnvOTLPTracesEndpoint, err))
+		}
 	}
 
 	if len(validationErrors) == 0 && loadedConfig.UpstreamTimeout >= loadedConfig.HTTPWriteTimeout {

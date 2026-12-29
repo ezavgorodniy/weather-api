@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -100,6 +101,35 @@ func TestHealth(t *testing.T) {
 	statusCode, body := send(t, http.MethodGet, "/health")
 	if statusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", statusCode, body)
+	}
+}
+
+func TestReady(t *testing.T) {
+	statusCode, body := send(t, http.MethodGet, "/ready")
+	if statusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", statusCode, body)
+	}
+}
+
+func TestMetricsExposeLookupsAndHTTPTelemetry(t *testing.T) {
+	// Make sure at least one lookup has been recorded, whatever the test order.
+	send(t, http.MethodGet, "/weather/London")
+
+	statusCode, body := send(t, http.MethodGet, "/metrics")
+	if statusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", statusCode)
+	}
+	for _, wantMetric := range []string{
+		`weather_lookups_total{outcome="success"`,
+		`weather_lookup_duration_seconds_bucket`,
+		`http_server_request_duration_seconds_bucket`,
+		`http_route="/weather/{location}"`,
+		`http_client_request_duration_seconds_bucket`,
+		`go_goroutines`,
+	} {
+		if !strings.Contains(string(body), wantMetric) {
+			t.Errorf("/metrics does not contain %q", wantMetric)
+		}
 	}
 }
 

@@ -5,15 +5,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/metric"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/ezavgorodniy/weather-api/internal/config"
+	"github.com/ezavgorodniy/weather-api/internal/observability"
 )
 
 // testWaitTimeout bounds every wait in these tests so a regression fails instead of hanging.
@@ -38,10 +47,59 @@ func (synchronized *synchronizedBuffer) String() string {
 	return synchronized.buffer.String()
 }
 
+// recordingSpanExporter keeps span names and fails Shutdown with shutdownErr. Unlike
+// tracetest.InMemoryExporter it keeps its spans after Shutdown.
+type recordingSpanExporter struct {
+	mutex       sync.Mutex
+	spanNames   []string
+	shutdownErr error
+}
+
+func (exporter *recordingSpanExporter) ExportSpans(
+	_ context.Context, spans []sdktrace.ReadOnlySpan,
+) error {
+	exporter.mutex.Lock()
+	defer exporter.mutex.Unlock()
+	for _, span := range spans {
+		exporter.spanNames = append(exporter.spanNames, span.Name())
+	}
+	return nil
+}
+
+func (exporter *recordingSpanExporter) Shutdown(context.Context) error {
+	return exporter.shutdownErr
+}
+
+func (exporter *recordingSpanExporter) names() []string {
+	exporter.mutex.Lock()
+	defer exporter.mutex.Unlock()
+	return slices.Clone(exporter.spanNames)
+}
+
+// recordingDrainer records whether StartDraining was called.
+type recordingDrainer struct {
+	drained atomic.Bool
+}
+
+func (drainer *recordingDrainer) StartDraining() {
+	drainer.drained.Store(true)
+}
+
 func fakeEnvironment(values map[string]string) config.LookupEnvFunc {
 	return func(key string) (string, bool) {
 		value, found := values[key]
 		return value, found
+	}
+}
+
+// testDependencies returns production-like dependencies that export spans to exporter.
+func testDependencies(exporter sdktrace.SpanExporter) runDependencies {
+	return runDependencies{
+		metricsRegistry: prometheus.NewRegistry(),
+		newSpanExporter: func(context.Context, string) (sdktrace.SpanExporter, error) {
+			return exporter, nil
+		},
+		instrumentLooker: observability.NewInstrumentedWeatherLooker,
 	}
 }
 
@@ -64,56 +122,72 @@ func listenOnLoopback(t *testing.T) net.Listener {
 	return listener
 }
 
-// waitForListeningAddress polls output until Run reports its address, and returns it.
-func waitForListeningAddress(t *testing.T, output *synchronizedBuffer) string {
+// runningService is a service started by startService.
+type runningService struct {
+	baseURL string
+	cancel  context.CancelFunc
+	result  chan error
+}
+
+// startService runs the service in the background with environment and dependencies, and
+// waits until it reports its listening address.
+func startService(
+	t *testing.T, environment map[string]string, dependencies runDependencies,
+) *runningService {
 	t.Helper()
+	environment[config.EnvHTTPAddress] = "127.0.0.1:0"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	output := &synchronizedBuffer{}
+	service := &runningService{cancel: cancel, result: make(chan error, 1)}
+	go func() {
+		service.result <- run(ctx, fakeEnvironment(environment), output, dependencies)
+	}()
+
 	const listeningPrefix = "listening on "
 	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
 		if line, found := strings.CutPrefix(output.String(), listeningPrefix); found {
-			return strings.TrimSpace(line)
+			service.baseURL = "http://" + strings.TrimSpace(line)
+			return service
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("server never reported its address; output = %q", output.String())
-	return ""
+	t.Fatalf("service never reported its address; output = %q", output.String())
+	return nil
 }
 
-func TestRunServesHealthAndShutsDownOnCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	output := &synchronizedBuffer{}
-	runResult := make(chan error, 1)
-	go func() {
-		runResult <- Run(ctx, fakeEnvironment(map[string]string{
-			config.EnvHTTPAddress: "127.0.0.1:0",
-		}), output)
-	}()
-
-	address := waitForListeningAddress(t, output)
-	response, err := http.Get("http://" + address + "/health")
-	if err != nil {
-		t.Fatalf("GET /health: %v", err)
-	}
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Errorf("GET /health status = %d, want %d", response.StatusCode, http.StatusOK)
-	}
-
-	cancel()
+// stop cancels the service and returns the error run produced.
+func (service *runningService) stop(t *testing.T) error {
+	t.Helper()
+	service.cancel()
 	select {
-	case err := <-runResult:
-		if err != nil {
-			t.Errorf("Run() error = %v, want nil after cancel", err)
-		}
+	case err := <-service.result:
+		return err
 	case <-time.After(testWaitTimeout):
-		t.Fatal("Run did not return after cancel")
+		t.Fatal("service did not stop after cancel")
+		return nil
 	}
 }
 
-func TestRunServesWeatherThroughOpenMeteo(t *testing.T) {
-	fakeOpenMeteo := httptest.NewServer(http.HandlerFunc(
+func get(t *testing.T, url string) (int, string) {
+	t.Helper()
+	response, err := http.Get(url)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	return response.StatusCode, string(body)
+}
+
+func newFakeOpenMeteo(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(
 		func(responseWriter http.ResponseWriter, request *http.Request) {
 			switch request.URL.Path {
 			case "/search":
@@ -126,29 +200,28 @@ func TestRunServesWeatherThroughOpenMeteo(t *testing.T) {
 				http.NotFound(responseWriter, request)
 			}
 		}))
-	defer fakeOpenMeteo.Close()
+	t.Cleanup(server.Close)
+	return server
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+func TestRunServesEveryEndpoint(t *testing.T) {
+	fakeOpenMeteo := newFakeOpenMeteo(t)
+	spanExporter := &recordingSpanExporter{}
+	service := startService(t, map[string]string{
+		config.EnvGeocodingURL:       fakeOpenMeteo.URL + "/search",
+		config.EnvForecastURL:        fakeOpenMeteo.URL + "/forecast",
+		config.EnvOTLPTracesEndpoint: "http://collector.invalid/v1/traces",
+	}, testDependencies(spanExporter))
 
-	output := &synchronizedBuffer{}
-	runResult := make(chan error, 1)
-	go func() {
-		runResult <- Run(ctx, fakeEnvironment(map[string]string{
-			config.EnvHTTPAddress:  "127.0.0.1:0",
-			config.EnvGeocodingURL: fakeOpenMeteo.URL + "/search",
-			config.EnvForecastURL:  fakeOpenMeteo.URL + "/forecast",
-		}), output)
-	}()
-
-	address := waitForListeningAddress(t, output)
-	response, err := http.Get("http://" + address + "/weather/London")
-	if err != nil {
-		t.Fatalf("GET /weather/London: %v", err)
+	if statusCode, _ := get(t, service.baseURL+"/health"); statusCode != http.StatusOK {
+		t.Errorf("GET /health status = %d, want 200", statusCode)
 	}
-	defer func() { _ = response.Body.Close() }()
+	if statusCode, _ := get(t, service.baseURL+"/ready"); statusCode != http.StatusOK {
+		t.Errorf("GET /ready status = %d, want 200", statusCode)
+	}
 
-	var body struct {
+	statusCode, body := get(t, service.baseURL+"/weather/London")
+	var weatherBody struct {
 		Location struct {
 			Name string `json:"name"`
 		} `json:"location"`
@@ -157,40 +230,182 @@ func TestRunServesWeatherThroughOpenMeteo(t *testing.T) {
 			Description        string  `json:"description"`
 		} `json:"current"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		t.Fatalf("decode body: %v", err)
+	if err := json.Unmarshal([]byte(body), &weatherBody); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
 	}
-	if response.StatusCode != http.StatusOK || body.Location.Name != "London" ||
-		body.Current.TemperatureCelsius != 11 || body.Current.Description != "Overcast" {
-		t.Errorf("status %d, body %+v; want 200 with London at 11°C, Overcast",
-			response.StatusCode, body)
+	if statusCode != http.StatusOK || weatherBody.Location.Name != "London" ||
+		weatherBody.Current.TemperatureCelsius != 11 || weatherBody.Current.Description != "Overcast" {
+		t.Errorf("GET /weather/London = %d %s; want 200 with London at 11°C, Overcast",
+			statusCode, body)
 	}
 
-	cancel()
-	if err := <-runResult; err != nil {
-		t.Errorf("Run() error = %v, want nil", err)
+	_, metrics := get(t, service.baseURL+"/metrics")
+	for _, wantMetric := range []string{
+		`weather_lookups_total{outcome="success"`,
+		`http_server_request_duration_seconds_count{`,
+		`http_route="/weather/{location}"`,
+		`http_client_request_duration_seconds_count{`,
+		`go_goroutines`,
+	} {
+		if !strings.Contains(metrics, wantMetric) {
+			t.Errorf("/metrics does not contain %q", wantMetric)
+		}
+	}
+
+	if err := service.stop(t); err != nil {
+		t.Errorf("run() error = %v, want nil after cancel", err)
+	}
+	spanNames := spanExporter.names()
+	for _, wantSpan := range []string{"GET /weather/{location}", "weather.Lookup"} {
+		if !slices.Contains(spanNames, wantSpan) {
+			t.Errorf("exported spans %v do not include %q", spanNames, wantSpan)
+		}
+	}
+	// One client span per upstream call: geocoding, then forecast.
+	const upstreamCallsPerLookup = 2
+	clientSpanCount := 0
+	for _, spanName := range spanNames {
+		if spanName == http.MethodGet {
+			clientSpanCount++
+		}
+	}
+	if clientSpanCount != upstreamCallsPerLookup {
+		t.Errorf("exported %d client spans in %v, want %d",
+			clientSpanCount, spanNames, upstreamCallsPerLookup)
 	}
 }
 
-func TestRunRejectsInvalidConfiguration(t *testing.T) {
-	err := Run(context.Background(), fakeEnvironment(map[string]string{
-		config.EnvShutdownTimeout: "never",
-	}), &synchronizedBuffer{})
-	if err == nil || !strings.Contains(err.Error(), config.EnvShutdownTimeout) {
-		t.Errorf("Run() error = %v, want a configuration error naming %s",
-			err, config.EnvShutdownTimeout)
+func TestRunWithoutTraceEndpointDoesNotCreateExporter(t *testing.T) {
+	dependencies := testDependencies(nil)
+	dependencies.newSpanExporter = func(context.Context, string) (sdktrace.SpanExporter, error) {
+		t.Error("span exporter created although no endpoint is configured")
+		return nil, nil
 	}
+	service := startService(t, map[string]string{}, dependencies)
+	if err := service.stop(t); err != nil {
+		t.Errorf("run() error = %v, want nil", err)
+	}
+}
+
+func TestRunReportsTelemetryShutdownFailure(t *testing.T) {
+	spanExporter := &recordingSpanExporter{shutdownErr: errors.New("collector unreachable")}
+	service := startService(t, map[string]string{
+		config.EnvOTLPTracesEndpoint: "http://collector.invalid/v1/traces",
+	}, testDependencies(spanExporter))
+
+	err := service.stop(t)
+	if err == nil || !strings.Contains(err.Error(), "telemetry shutdown") {
+		t.Errorf("run() error = %v, want a telemetry shutdown error", err)
+	}
+}
+
+func TestRunReportsStartupFailures(t *testing.T) {
+	exporterFailure := testDependencies(nil)
+	exporterFailure.newSpanExporter = func(context.Context, string) (sdktrace.SpanExporter, error) {
+		return nil, errors.New("bad exporter")
+	}
+
+	registryFailure := testDependencies(nil)
+	registryFailure.metricsRegistry = &refusingRegistry{Registry: prometheus.NewRegistry()}
+
+	instrumentFailure := testDependencies(nil)
+	instrumentFailure.instrumentLooker = func(
+		observability.WeatherLooker, metric.Meter, trace.Tracer,
+	) (*observability.InstrumentedWeatherLooker, error) {
+		return nil, errors.New("bad instruments")
+	}
+
+	traceEndpoint := map[string]string{
+		config.EnvOTLPTracesEndpoint: "http://collector.invalid/v1/traces",
+	}
+	testCases := []struct {
+		name             string
+		environment      map[string]string
+		dependencies     runDependencies
+		wantErrorContain string
+	}{
+		{
+			name:             "invalid configuration",
+			environment:      map[string]string{config.EnvShutdownTimeout: "never"},
+			dependencies:     testDependencies(nil),
+			wantErrorContain: config.EnvShutdownTimeout,
+		},
+		{
+			name:             "span exporter",
+			environment:      traceEndpoint,
+			dependencies:     exporterFailure,
+			wantErrorContain: "bad exporter",
+		},
+		{
+			name:             "metrics registry",
+			environment:      map[string]string{},
+			dependencies:     registryFailure,
+			wantErrorContain: "registration refused",
+		},
+		{
+			name:             "lookup instruments",
+			environment:      map[string]string{},
+			dependencies:     instrumentFailure,
+			wantErrorContain: "bad instruments",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := run(context.Background(), fakeEnvironment(testCase.environment),
+				&synchronizedBuffer{}, testCase.dependencies)
+			if err == nil || !strings.Contains(err.Error(), testCase.wantErrorContain) {
+				t.Errorf("run() error = %v, want it to contain %q", err, testCase.wantErrorContain)
+			}
+		})
+	}
+}
+
+// refusingRegistry refuses every registration.
+type refusingRegistry struct {
+	*prometheus.Registry
+}
+
+func (*refusingRegistry) Register(prometheus.Collector) error {
+	return errors.New("registration refused")
 }
 
 func TestRunReportsListenFailure(t *testing.T) {
 	occupiedListener := listenOnLoopback(t)
 	defer func() { _ = occupiedListener.Close() }()
 
-	err := Run(context.Background(), fakeEnvironment(map[string]string{
+	err := run(context.Background(), fakeEnvironment(map[string]string{
 		config.EnvHTTPAddress: occupiedListener.Addr().String(),
-	}), &synchronizedBuffer{})
+	}), &synchronizedBuffer{}, testDependencies(nil))
 	if err == nil || !strings.Contains(err.Error(), "listen on") {
-		t.Errorf("Run() error = %v, want a listen error", err)
+		t.Errorf("run() error = %v, want a listen error", err)
+	}
+}
+
+func TestRunStartsAndStopsWithProductionDependencies(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	// Already cancelled, so Run builds every production dependency, starts, and shuts
+	// down at once.
+	cancel()
+	output := &synchronizedBuffer{}
+	err := Run(ctx, fakeEnvironment(map[string]string{
+		config.EnvHTTPAddress: "127.0.0.1:0",
+	}), output)
+	if err != nil {
+		t.Errorf("Run() error = %v, want nil", err)
+	}
+	if !strings.Contains(output.String(), "listening on") {
+		t.Errorf("output = %q, want the listening address", output.String())
+	}
+}
+
+func TestNewOTLPSpanExporter(t *testing.T) {
+	exporter, err := newOTLPSpanExporter(context.Background(), "http://127.0.0.1:1/v1/traces")
+	if err != nil {
+		t.Fatalf("newOTLPSpanExporter() error = %v", err)
+	}
+	if err := exporter.Shutdown(context.Background()); err != nil {
+		t.Errorf("Shutdown() error = %v", err)
 	}
 }
 
@@ -198,14 +413,18 @@ func TestServeReportsListenerFailure(t *testing.T) {
 	closedListener := listenOnLoopback(t)
 	_ = closedListener.Close()
 
-	server := NewServer(testConfig(time.Second), http.NotFoundHandler())
+	drainer := &recordingDrainer{}
+	server := NewServer(testConfig(time.Second), http.NotFoundHandler(), drainer)
 	err := server.Serve(context.Background(), closedListener)
 	if err == nil || !strings.Contains(err.Error(), "serve:") {
 		t.Errorf("Serve() error = %v, want a serve error", err)
 	}
+	if drainer.drained.Load() {
+		t.Error("drained after a listener failure; want draining only on shutdown")
+	}
 }
 
-func TestServeReportsShutdownTimeoutWhenRequestOutlivesIt(t *testing.T) {
+func TestServeDrainsAndReportsShutdownTimeout(t *testing.T) {
 	requestStarted := make(chan struct{})
 	releaseRequest := make(chan struct{})
 	defer close(releaseRequest)
@@ -216,7 +435,8 @@ func TestServeReportsShutdownTimeoutWhenRequestOutlivesIt(t *testing.T) {
 	})
 
 	listener := listenOnLoopback(t)
-	server := NewServer(testConfig(10*time.Millisecond), blockingHandler)
+	drainer := &recordingDrainer{}
+	server := NewServer(testConfig(10*time.Millisecond), blockingHandler, drainer)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	serveResult := make(chan error, 1)
@@ -243,5 +463,27 @@ func TestServeReportsShutdownTimeoutWhenRequestOutlivesIt(t *testing.T) {
 		}
 	case <-time.After(testWaitTimeout):
 		t.Fatal("Serve did not return after cancel")
+	}
+	if !drainer.drained.Load() {
+		t.Error("shutdown did not start draining")
+	}
+}
+
+func TestUpstreamClientUsesInstrumentedTransport(t *testing.T) {
+	var wrappedBase http.RoundTripper
+	instrumentedTransport := &http.Transport{}
+	client := newUpstreamHTTPClient(time.Second, func(base http.RoundTripper) http.RoundTripper {
+		wrappedBase = base
+		return instrumentedTransport
+	})
+
+	if client.Timeout != time.Second {
+		t.Errorf("Timeout = %s, want 1s", client.Timeout)
+	}
+	if client.Transport != instrumentedTransport {
+		t.Error("client does not use the instrumented transport")
+	}
+	if _, ok := wrappedBase.(*http.Transport); !ok {
+		t.Errorf("instrument wrapped %T, want *http.Transport", wrappedBase)
 	}
 }
