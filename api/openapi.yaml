@@ -1,0 +1,268 @@
+openapi: 3.0.3
+info:
+  title: Weather API
+  version: 1.0.0
+  description: |
+    Current weather for a named place, from [Open-Meteo](https://open-meteo.com/).
+
+    Every response carries an `X-Request-ID` header: the caller's own `X-Request-ID` when it is
+    1 to 128 letters, digits, `-`, `_`, or `.`, otherwise the request's trace ID. Quote it when
+    reporting a problem.
+
+    Prometheus metrics are served at `GET /metrics` in the Prometheus text format, outside this
+    specification.
+servers:
+  - url: http://localhost:8080
+    description: Local development
+tags:
+  - name: weather
+    description: Weather lookups
+  - name: operations
+    description: Probes for orchestrators, load balancers, and monitoring
+paths:
+  /weather/{location}:
+    get:
+      operationId: getWeather
+      tags: [weather]
+      summary: Get the current weather for a place
+      description: |
+        Resolves `location` to its best-matching place and returns the latest observation
+        there. Transient Open-Meteo failures are retried before an error is returned.
+      parameters:
+        - name: location
+          in: path
+          required: true
+          description: |
+            Place name, URL-encoded, such as `London` or `S%C3%A3o%20Paulo`. Surrounding
+            whitespace is ignored; the rest must be 1 to 100 characters with no control
+            characters.
+          schema:
+            type: string
+          example: London
+      responses:
+        "200":
+          description: Current weather at the resolved place.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WeatherResponse"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/Error"
+        "504":
+          $ref: "#/components/responses/Error"
+  /livez:
+    get:
+      operationId: getLiveness
+      tags: [operations]
+      summary: Liveness probe
+      description: |
+        Reports that the process serves HTTP. It checks nothing external, so an Open-Meteo
+        outage does not get the container restarted.
+      responses:
+        "200":
+          description: The process is running.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+  /health:
+    get:
+      operationId: getHealth
+      tags: [operations]
+      summary: Dependency health
+      description: |
+        Reports the latest background probe of each Open-Meteo endpoint. Probes run every
+        `HEALTH_CHECK_INTERVAL`; this endpoint does not call Open-Meteo itself.
+      responses:
+        "200":
+          description: Every dependency is up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: A dependency is down, or has not been probed yet.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /ready:
+    get:
+      operationId: getReadiness
+      tags: [operations]
+      summary: Readiness probe
+      description: Reports whether the service should receive traffic.
+      responses:
+        "200":
+          description: Ready for traffic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+        "503":
+          description: Draining for shutdown, or a dependency is not up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+components:
+  responses:
+    Error:
+      description: |
+        The lookup failed. `400` for an unusable location, `404` when no place matches, `502`
+        when Open-Meteo failed, `504` when it did not answer in time, and `500` otherwise.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+  schemas:
+    WeatherResponse:
+      type: object
+      required: [location, current]
+      properties:
+        location:
+          $ref: "#/components/schemas/Location"
+        current:
+          $ref: "#/components/schemas/Conditions"
+    Location:
+      type: object
+      description: The place the lookup resolved to.
+      required: [name, country, latitude, longitude, timezone]
+      properties:
+        name:
+          type: string
+          example: London
+        region:
+          type: string
+          description: First-level administrative region. Omitted when the provider has none.
+          example: England
+        country:
+          type: string
+          example: United Kingdom
+        latitude:
+          type: number
+          format: double
+          example: 51.50853
+        longitude:
+          type: number
+          format: double
+          example: -0.12574
+        timezone:
+          type: string
+          description: IANA time zone of the place.
+          example: Europe/London
+    Conditions:
+      type: object
+      description: The latest observation. Field names carry their units.
+      required:
+        - observed_at
+        - temperature_celsius
+        - apparent_temperature_celsius
+        - relative_humidity_percent
+        - wind_speed_kmh
+        - wind_direction_degrees
+        - weather_code
+        - description
+      properties:
+        observed_at:
+          type: string
+          format: date-time
+          example: "2026-12-29T22:30:00Z"
+        temperature_celsius:
+          type: number
+          format: double
+          example: 11
+        apparent_temperature_celsius:
+          type: number
+          format: double
+          example: 7.3
+        relative_humidity_percent:
+          type: number
+          format: double
+          example: 77
+        wind_speed_kmh:
+          type: number
+          format: double
+          example: 20.5
+        wind_direction_degrees:
+          type: number
+          format: double
+          example: 228
+        weather_code:
+          type: integer
+          description: WMO 4677 present-weather code.
+          example: 3
+        description:
+          type: string
+          description: English meaning of `weather_code`, or `Unknown`.
+          example: Overcast
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorDetail"
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Stable, machine-readable error code.
+          enum:
+            - invalid_location
+            - location_not_found
+            - upstream_timeout
+            - upstream_unavailable
+            - internal_error
+        message:
+          type: string
+          description: Human-readable explanation. Its wording may change.
+          example: no place matches the requested location
+    StatusResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, draining, dependencies_unavailable]
+    HealthResponse:
+      type: object
+      required: [status, dependencies]
+      properties:
+        status:
+          $ref: "#/components/schemas/HealthStatus"
+        dependencies:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/DependencyResult"
+          example:
+            open_meteo_geocoding:
+              status: up
+              checked_at: "2026-12-29T23:43:26Z"
+            open_meteo_forecast:
+              status: up
+              checked_at: "2026-12-29T23:43:26Z"
+    DependencyResult:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: "#/components/schemas/HealthStatus"
+        error:
+          type: string
+          description: The latest probe failure. Omitted after a success.
+        checked_at:
+          type: string
+          format: date-time
+          description: When the latest probe finished. Omitted before the first.
+    HealthStatus:
+      type: string
+      description: "`unknown` until the first probe finishes."
+      enum: [up, down, unknown]

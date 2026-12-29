@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/ezavgorodniy/weather-api/internal/httpapi/openapi"
 )
 
 func TestRecoverTurnsPanicIntoJSONError(t *testing.T) {
@@ -20,12 +22,12 @@ func TestRecoverTurnsPanicIntoJSONError(t *testing.T) {
 	if responseRecorder.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want %d", responseRecorder.Code, http.StatusInternalServerError)
 	}
-	var errorResponse ErrorResponse
+	var errorResponse openapi.ErrorResponse
 	if err := json.NewDecoder(responseRecorder.Body).Decode(&errorResponse); err != nil {
 		t.Fatalf("decode body: %v", err)
 	}
-	if errorResponse.Error.Code != ErrorCodeInternal {
-		t.Errorf("error code = %q, want %q", errorResponse.Error.Code, ErrorCodeInternal)
+	if errorResponse.Error.Code != openapi.InternalError {
+		t.Errorf("error code = %q, want %q", errorResponse.Error.Code, openapi.InternalError)
 	}
 	if !strings.Contains(logOutput.String(), "handler panicked") ||
 		!strings.Contains(logOutput.String(), "boom") ||

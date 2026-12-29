@@ -4,6 +4,7 @@
 
 # Test and coverage artifacts
 coverage.out
+coverage.out.all
 coverage.html
 *.test
 

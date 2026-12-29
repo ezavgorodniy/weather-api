@@ -95,6 +95,7 @@ func sendTo(t *testing.T, baseURL, method, path string) (int, []byte) {
 	if err != nil {
 		t.Fatalf("read body: %v", err)
 	}
+	assertMatchesSpecification(t, request, response, body)
 	return response.StatusCode, body
 }
 
@@ -270,6 +271,17 @@ func TestTransientUpstreamFailureIsRetried(t *testing.T) {
 	_, metrics := send(t, http.MethodGet, "/metrics")
 	if !strings.Contains(string(metrics), `upstream_retries_total{reason="status_503"`) {
 		t.Error("/metrics does not count the retry")
+	}
+}
+
+func TestSpecificationAndDocumentationAreServed(t *testing.T) {
+	statusCode, body := send(t, http.MethodGet, "/openapi.yaml")
+	if statusCode != http.StatusOK || !strings.Contains(string(body), "openapi: 3.0.3") {
+		t.Errorf("GET /openapi.yaml = %d, want the OpenAPI document", statusCode)
+	}
+	statusCode, body = send(t, http.MethodGet, "/docs")
+	if statusCode != http.StatusOK || !strings.Contains(string(body), "swagger-ui") {
+		t.Errorf("GET /docs = %d, want the Swagger UI page", statusCode)
 	}
 }
 

@@ -23,16 +23,19 @@ failure handling, and operational practice. The assignment text is in `docs/assi
    `Co-Authored-By: Claude Code <noreply@anthropic.com>`. Commit only; push when the user asks.
 6. **Weather API.** The domain is weather lookup via Open-Meteo (geocoding + forecast APIs).
 7. **100% unit-test coverage and SOLID.** `scripts/coverage.sh` fails below 100.0% for
-   `./internal/...`. Keep interfaces small and defined by the consumer, inject dependencies through
-   constructors, and use no package-level mutable state (logger, metrics registry, HTTP client are
-   all injected). The only exclusion is `cmd/weather-api/main.go`, a shim that calls
-   `app.Run` and `os.Exit`; all logic lives in `internal/`.
+   `./internal/...` and `./api/...`. Keep interfaces small and defined by the consumer, inject
+   dependencies through constructors, and use no package-level mutable state (logger, metrics
+   registry, HTTP client are all injected). Two exclusions: `cmd/weather-api/main.go`, a shim
+   that calls `app.Run` and `os.Exit`, and `internal/httpapi/openapi`, which oapi-codegen
+   generates.
 8. **No extra features yet.** Throttling/rate limiting is out of scope for the initial
    implementation. Add such features only when the user asks for them.
 9. **Always working.** Every commit builds, passes `make check`, and runs.
 10. **CI.** GitHub Actions run lint, unit tests with the coverage gate, and e2e tests on every push
     and pull request.
-11. **E2E tests.** `scripts/e2e.sh` runs the black-box suite in `test/e2e` locally against a stub
+11. **API changes start in the spec.** Edit `api/openapi.yaml`, run `make generate`, then
+    change the handler. Never edit `*.gen.go` by hand.
+12. **E2E tests.** `scripts/e2e.sh` runs the black-box suite in `test/e2e` locally against a stub
     upstream (hermetic) or the real Open-Meteo (`E2E_LIVE=1`); CI runs the same script.
 
 ## Skills setup (local only)
@@ -56,7 +59,9 @@ Without the plugin, follow [Effective Go](https://go.dev/doc/effective_go) and
 
 ## Commands
 
-- `make check`: gofmt check, `go vet`, golangci-lint, unit tests with the 100% coverage gate, build.
+- `make check`: generated-code check, gofmt check, `go vet`, golangci-lint, unit tests with the
+  100% coverage gate, build.
+- `make generate`: regenerate `internal/httpapi/openapi` from `api/openapi.yaml`.
 - `make run`: run locally on `:8080`.
 - `make cover`: coverage gate only (`scripts/coverage.sh`).
 - `make e2e` / `make e2e-live`: end-to-end suite against the stub or the real Open-Meteo.

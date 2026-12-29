@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/ezavgorodniy/weather-api/api"
 	"github.com/ezavgorodniy/weather-api/internal/health"
+	"github.com/ezavgorodniy/weather-api/internal/httpapi/openapi"
 	"github.com/ezavgorodniy/weather-api/internal/weather"
 )
 
@@ -45,7 +48,7 @@ func healthyReport() health.Report {
 	}}
 }
 
-// testRouter builds a router with looker and inert defaults for the other dependencies.
+// testRouter builds a router with looker and healthy, ready defaults for the rest.
 func testRouter(looker WeatherLooker) http.Handler {
 	return NewRouter(Dependencies{
 		WeatherLooker: looker,
@@ -63,30 +66,46 @@ func serve(handler http.Handler, method, target string) *httptest.ResponseRecord
 	return responseRecorder
 }
 
+func decodeBody(t *testing.T, responseRecorder *httptest.ResponseRecorder, target any) {
+	t.Helper()
+	if contentType := responseRecorder.Header().Get("Content-Type"); contentType !=
+		"application/json" {
+		t.Errorf("Content-Type = %q, want application/json", contentType)
+	}
+	if err := json.NewDecoder(responseRecorder.Body).Decode(target); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+}
+
 func TestLivenessReturnsOK(t *testing.T) {
 	responseRecorder := serve(testRouter(&fakeWeatherLooker{}), http.MethodGet, "/livez")
 
 	if responseRecorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", responseRecorder.Code, http.StatusOK)
 	}
-	contentType := responseRecorder.Header().Get("Content-Type")
-	if contentType != "application/json" {
-		t.Errorf("Content-Type = %q, want application/json", contentType)
-	}
-	var statusResponse StatusResponse
-	if err := json.NewDecoder(responseRecorder.Body).Decode(&statusResponse); err != nil {
-		t.Fatalf("decode body: %v", err)
-	}
-	if statusResponse.Status != statusOK {
-		t.Errorf("status field = %q, want %q", statusResponse.Status, statusOK)
+	var statusResponse openapi.StatusResponse
+	decodeBody(t, responseRecorder, &statusResponse)
+	if statusResponse.Status != openapi.Ok {
+		t.Errorf("status field = %q, want %q", statusResponse.Status, openapi.Ok)
 	}
 }
 
-func TestLivenessRejectsWrongMethod(t *testing.T) {
-	responseRecorder := serve(testRouter(&fakeWeatherLooker{}), http.MethodPost, "/livez")
+func TestWrongMethodIsRejected(t *testing.T) {
+	for _, target := range []string{"/livez", "/weather/London"} {
+		responseRecorder := serve(testRouter(&fakeWeatherLooker{}), http.MethodPost, target)
+		if responseRecorder.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s status = %d, want %d",
+				target, responseRecorder.Code, http.StatusMethodNotAllowed)
+		}
+	}
+}
 
-	if responseRecorder.Code != http.StatusMethodNotAllowed {
-		t.Errorf("status = %d, want %d", responseRecorder.Code, http.StatusMethodNotAllowed)
+func TestUnknownRouteReturnsNotFound(t *testing.T) {
+	for _, target := range []string{"/nope", "/weather/"} {
+		responseRecorder := serve(testRouter(&fakeWeatherLooker{}), http.MethodGet, target)
+		if responseRecorder.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want %d", target, responseRecorder.Code, http.StatusNotFound)
+		}
 	}
 }
 
@@ -94,33 +113,28 @@ func TestHealthReportsDependencies(t *testing.T) {
 	checkedAt := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 	testCases := []struct {
 		name           string
-		report         health.Report
+		result         health.DependencyResult
+		overall        health.Status
 		wantStatusCode int
 	}{
 		{
-			name: "up",
-			report: health.Report{Status: health.StatusUp,
-				Dependencies: map[string]health.DependencyResult{
-					"open_meteo_forecast": {Status: health.StatusUp, CheckedAt: checkedAt},
-				}},
+			name:           "up",
+			result:         health.DependencyResult{Status: health.StatusUp, CheckedAt: checkedAt},
+			overall:        health.StatusUp,
 			wantStatusCode: http.StatusOK,
 		},
 		{
 			name: "down",
-			report: health.Report{Status: health.StatusDown,
-				Dependencies: map[string]health.DependencyResult{
-					"open_meteo_forecast": {
-						Status: health.StatusDown, Error: "status 503", CheckedAt: checkedAt,
-					},
-				}},
+			result: health.DependencyResult{
+				Status: health.StatusDown, Error: "status 503", CheckedAt: checkedAt,
+			},
+			overall:        health.StatusDown,
 			wantStatusCode: http.StatusServiceUnavailable,
 		},
 		{
-			name: "unknown",
-			report: health.Report{Status: health.StatusUnknown,
-				Dependencies: map[string]health.DependencyResult{
-					"open_meteo_forecast": {Status: health.StatusUnknown},
-				}},
+			name:           "unknown",
+			result:         health.DependencyResult{Status: health.StatusUnknown},
+			overall:        health.StatusUnknown,
 			wantStatusCode: http.StatusServiceUnavailable,
 		},
 	}
@@ -128,8 +142,13 @@ func TestHealthReportsDependencies(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			router := NewRouter(Dependencies{
-				Readiness:      &Readiness{},
-				Health:         &fakeHealth{report: testCase.report},
+				Readiness: &Readiness{},
+				Health: &fakeHealth{report: health.Report{
+					Status: testCase.overall,
+					Dependencies: map[string]health.DependencyResult{
+						"open_meteo_forecast": testCase.result,
+					},
+				}},
 				MetricsHandler: http.NotFoundHandler(),
 			})
 			responseRecorder := serve(router, http.MethodGet, "/health")
@@ -137,17 +156,19 @@ func TestHealthReportsDependencies(t *testing.T) {
 				t.Errorf("status = %d, want %d", responseRecorder.Code, testCase.wantStatusCode)
 			}
 
-			var healthResponse HealthResponse
-			if err := json.NewDecoder(responseRecorder.Body).Decode(&healthResponse); err != nil {
-				t.Fatalf("decode body: %v", err)
-			}
-			want := testCase.report.Dependencies["open_meteo_forecast"]
+			var healthResponse openapi.HealthResponse
+			decodeBody(t, responseRecorder, &healthResponse)
 			got := healthResponse.Dependencies["open_meteo_forecast"]
-			if healthResponse.Status != testCase.report.Status || got.Status != want.Status ||
-				got.Error != want.Error {
-				t.Errorf("body = %+v, want it to mirror %+v", healthResponse, testCase.report)
+			if string(healthResponse.Status) != string(testCase.overall) ||
+				string(got.Status) != string(testCase.result.Status) {
+				t.Errorf("body = %+v, want it to mirror the report", healthResponse)
 			}
-			if want.CheckedAt.IsZero() != (got.CheckedAt == nil) {
+			if (got.Error == nil) != (testCase.result.Error == "") ||
+				(got.Error != nil && *got.Error != testCase.result.Error) {
+				t.Errorf("error = %v, want %q present only after a failure", got.Error,
+					testCase.result.Error)
+			}
+			if (got.CheckedAt == nil) != testCase.result.CheckedAt.IsZero() {
 				t.Errorf("checked_at = %v, want present only after a probe", got.CheckedAt)
 			}
 		})
@@ -160,14 +181,14 @@ func TestReadyCombinesDrainingAndDependencies(t *testing.T) {
 		draining       bool
 		healthStatus   health.Status
 		wantStatusCode int
-		wantStatus     string
+		wantStatus     openapi.StatusResponseStatus
 	}{
-		{"ready", false, health.StatusUp, http.StatusOK, statusOK},
-		{"draining", true, health.StatusUp, http.StatusServiceUnavailable, statusDraining},
+		{"ready", false, health.StatusUp, http.StatusOK, openapi.Ok},
+		{"draining", true, health.StatusUp, http.StatusServiceUnavailable, openapi.Draining},
 		{"dependency down", false, health.StatusDown, http.StatusServiceUnavailable,
-			statusDependenciesUnavailable},
+			openapi.DependenciesUnavailable},
 		{"dependency unknown", false, health.StatusUnknown, http.StatusServiceUnavailable,
-			statusDependenciesUnavailable},
+			openapi.DependenciesUnavailable},
 	}
 
 	for _, testCase := range testCases {
@@ -183,24 +204,14 @@ func TestReadyCombinesDrainingAndDependencies(t *testing.T) {
 			})
 
 			responseRecorder := serve(router, http.MethodGet, "/ready")
-			var statusResponse StatusResponse
-			if err := json.NewDecoder(responseRecorder.Body).Decode(&statusResponse); err != nil {
-				t.Fatalf("decode body: %v", err)
-			}
+			var statusResponse openapi.StatusResponse
+			decodeBody(t, responseRecorder, &statusResponse)
 			if responseRecorder.Code != testCase.wantStatusCode ||
 				statusResponse.Status != testCase.wantStatus {
 				t.Errorf("GET /ready = %d %q, want %d %q", responseRecorder.Code,
 					statusResponse.Status, testCase.wantStatusCode, testCase.wantStatus)
 			}
 		})
-	}
-}
-
-func TestUnknownRouteReturnsNotFound(t *testing.T) {
-	responseRecorder := serve(testRouter(&fakeWeatherLooker{}), http.MethodGet, "/nope")
-
-	if responseRecorder.Code != http.StatusNotFound {
-		t.Errorf("status = %d, want %d", responseRecorder.Code, http.StatusNotFound)
 	}
 }
 
@@ -234,16 +245,25 @@ func TestWeatherReturnsReport(t *testing.T) {
 			looker.receivedLocation, "São Paulo")
 	}
 
-	var weatherResponse WeatherResponse
-	if err := json.NewDecoder(responseRecorder.Body).Decode(&weatherResponse); err != nil {
-		t.Fatalf("decode body: %v", err)
+	var weatherResponse openapi.WeatherResponse
+	decodeBody(t, responseRecorder, &weatherResponse)
+	if weatherResponse.Location.Region == nil || *weatherResponse.Location.Region != "São Paulo" {
+		t.Errorf("region = %v, want São Paulo", weatherResponse.Location.Region)
 	}
+	weatherResponse.Location.Region = nil
 	want := newWeatherResponse(looker.report)
+	want.Location.Region = nil
 	if weatherResponse != want {
 		t.Errorf("body = %+v, want %+v", weatherResponse, want)
 	}
-	if weatherResponse.Location.Name != "São Paulo" || weatherResponse.Current.WeatherCode != 2 {
-		t.Errorf("body did not round-trip the report: %+v", weatherResponse)
+}
+
+func TestWeatherOmitsEmptyRegion(t *testing.T) {
+	looker := &fakeWeatherLooker{report: weather.Report{Location: weather.Location{Name: "Nauru"}}}
+	responseRecorder := serve(testRouter(looker), http.MethodGet, "/weather/Nauru")
+
+	if strings.Contains(responseRecorder.Body.String(), `"region"`) {
+		t.Errorf("body = %s, want no region field", responseRecorder.Body)
 	}
 }
 
@@ -252,37 +272,37 @@ func TestWeatherMapsErrorsToStatusCodes(t *testing.T) {
 		name           string
 		lookupError    error
 		wantStatusCode int
-		wantErrorCode  string
+		wantErrorCode  openapi.ErrorDetailCode
 	}{
 		{
 			name:           "invalid location",
 			lookupError:    fmt.Errorf("%w: must not be empty", weather.ErrInvalidLocation),
 			wantStatusCode: http.StatusBadRequest,
-			wantErrorCode:  ErrorCodeInvalidLocation,
+			wantErrorCode:  openapi.InvalidLocation,
 		},
 		{
 			name:           "not found",
 			lookupError:    fmt.Errorf("geocode: %w", weather.ErrLocationNotFound),
 			wantStatusCode: http.StatusNotFound,
-			wantErrorCode:  ErrorCodeLocationNotFound,
+			wantErrorCode:  openapi.LocationNotFound,
 		},
 		{
 			name:           "upstream timeout",
 			lookupError:    fmt.Errorf("forecast: %w", weather.ErrUpstreamTimeout),
 			wantStatusCode: http.StatusGatewayTimeout,
-			wantErrorCode:  ErrorCodeUpstreamTimeout,
+			wantErrorCode:  openapi.UpstreamTimeout,
 		},
 		{
 			name:           "upstream unavailable",
 			lookupError:    fmt.Errorf("forecast: %w: status 500", weather.ErrUpstreamUnavailable),
 			wantStatusCode: http.StatusBadGateway,
-			wantErrorCode:  ErrorCodeUpstreamUnavailable,
+			wantErrorCode:  openapi.UpstreamUnavailable,
 		},
 		{
 			name:           "unexpected",
 			lookupError:    errors.New("something else"),
 			wantStatusCode: http.StatusInternalServerError,
-			wantErrorCode:  ErrorCodeInternal,
+			wantErrorCode:  openapi.InternalError,
 		},
 	}
 
@@ -294,10 +314,8 @@ func TestWeatherMapsErrorsToStatusCodes(t *testing.T) {
 			if responseRecorder.Code != testCase.wantStatusCode {
 				t.Errorf("status = %d, want %d", responseRecorder.Code, testCase.wantStatusCode)
 			}
-			var errorResponse ErrorResponse
-			if err := json.NewDecoder(responseRecorder.Body).Decode(&errorResponse); err != nil {
-				t.Fatalf("decode body: %v", err)
-			}
+			var errorResponse openapi.ErrorResponse
+			decodeBody(t, responseRecorder, &errorResponse)
 			if errorResponse.Error.Code != testCase.wantErrorCode {
 				t.Errorf("error code = %q, want %q", errorResponse.Error.Code, testCase.wantErrorCode)
 			}
@@ -308,11 +326,44 @@ func TestWeatherMapsErrorsToStatusCodes(t *testing.T) {
 	}
 }
 
-func TestWeatherWithoutLocationIsNotFound(t *testing.T) {
-	responseRecorder := serve(testRouter(&fakeWeatherLooker{}), http.MethodGet, "/weather/")
+func TestGeneratedCodeErrorHandlersUseAPIErrorFormat(t *testing.T) {
+	testCases := []struct {
+		name           string
+		writeError     func(http.ResponseWriter, *http.Request, error)
+		wantStatusCode int
+		wantErrorCode  openapi.ErrorDetailCode
+		wantMessage    string
+	}{
+		{
+			name:           "request",
+			writeError:     writeRequestError,
+			wantStatusCode: http.StatusBadRequest,
+			wantErrorCode:  openapi.InvalidLocation,
+			wantMessage:    "bad parameter",
+		},
+		{
+			name:           "response",
+			writeError:     writeResponseError,
+			wantStatusCode: http.StatusInternalServerError,
+			wantErrorCode:  openapi.InternalError,
+			wantMessage:    "internal error",
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			responseRecorder := httptest.NewRecorder()
+			testCase.writeError(responseRecorder, httptest.NewRequest(http.MethodGet, "/", nil),
+				errors.New("bad parameter"))
 
-	if responseRecorder.Code != http.StatusNotFound {
-		t.Errorf("status = %d, want %d", responseRecorder.Code, http.StatusNotFound)
+			var errorResponse openapi.ErrorResponse
+			decodeBody(t, responseRecorder, &errorResponse)
+			if responseRecorder.Code != testCase.wantStatusCode ||
+				errorResponse.Error.Code != testCase.wantErrorCode ||
+				errorResponse.Error.Message != testCase.wantMessage {
+				t.Errorf("got %d %+v, want %d %s %q", responseRecorder.Code, errorResponse,
+					testCase.wantStatusCode, testCase.wantErrorCode, testCase.wantMessage)
+			}
+		})
 	}
 }
 
@@ -322,5 +373,25 @@ func TestMetricsDelegatesToMetricsHandler(t *testing.T) {
 	if responseRecorder.Code != http.StatusOK || responseRecorder.Body.String() != "fake_metric 1\n" {
 		t.Errorf("GET /metrics = %d %q, want the metrics handler's output",
 			responseRecorder.Code, responseRecorder.Body.String())
+	}
+}
+
+func TestSpecificationAndDocumentation(t *testing.T) {
+	router := testRouter(&fakeWeatherLooker{})
+
+	specification := serve(router, http.MethodGet, "/openapi.yaml")
+	if specification.Code != http.StatusOK ||
+		specification.Header().Get("Content-Type") != "application/yaml" ||
+		specification.Body.String() != api.Specification() {
+		t.Errorf("GET /openapi.yaml = %d %q, want the embedded specification",
+			specification.Code, specification.Header().Get("Content-Type"))
+	}
+
+	documentation := serve(router, http.MethodGet, "/docs")
+	body := documentation.Body.String()
+	if documentation.Code != http.StatusOK || !strings.Contains(body, `url: "/openapi.yaml"`) ||
+		!strings.Contains(body, `integrity="sha384-`) {
+		t.Errorf("GET /docs = %d, want a Swagger UI page with pinned, hashed assets",
+			documentation.Code)
 	}
 }

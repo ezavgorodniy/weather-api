@@ -27,7 +27,9 @@ make run                               # serves on :8080
 curl -s localhost:8080/weather/London  # current weather as JSON
 curl -s localhost:8080/health          # Open-Meteo health, probed in the background
 curl -s localhost:8080/metrics         # Prometheus metrics
-make check                             # format, vet, lint, unit tests at 100% coverage, build
+open http://localhost:8080/docs        # Swagger UI for the API
+make check                             # generated-code check, format, vet, lint, 100% unit coverage, build
+make generate                          # regenerate the server after editing api/openapi.yaml
 make e2e                               # end-to-end suite against a stub Open-Meteo
 make e2e-live                          # end-to-end suite against the real Open-Meteo
 ```
@@ -58,11 +60,13 @@ Settings are environment variables:
 ## Documentation
 
 - [Assignment brief](docs/assignment.md): the task this repository answers.
-- [API reference](docs/api.md): endpoints, response fields, and error codes.
+- [API reference](api/openapi.yaml): the OpenAPI specification. With the service running, browse
+  it at <http://localhost:8080/docs>.
 - [Observability reference](docs/observability.md): metrics, logs, traces, and health endpoints.
 - [ADR 0001: weather provider](docs/adr/0001-weather-provider.md): why Open-Meteo.
 - [ADR 0002: instrumentation](docs/adr/0002-instrumentation.md): why OpenTelemetry with a Prometheus exporter.
 - [ADR 0003: upstream retries](docs/adr/0003-upstream-retries.md): which failures are retried, and how often.
 - [ADR 0004: health checks](docs/adr/0004-health-checks.md): what `/livez`, `/health`, and `/ready` each check.
+- [ADR 0005: OpenAPI spec-first](docs/adr/0005-openapi-spec-first.md): why the server is generated from the spec.
 - [Prompt log](docs/prompts.txt): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.
