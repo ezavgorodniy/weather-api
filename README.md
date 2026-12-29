@@ -16,7 +16,7 @@ questions.
 
 ## Getting started
 
-Run instructions arrive with the first Go code.
+You need Go 1.27 or later (`go version`). Run instructions arrive with the first Go code.
 
 ## Documentation
 
