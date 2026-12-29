@@ -39,5 +39,6 @@ Settings are environment variables:
 ## Documentation
 
 - [Assignment brief](docs/assignment.md): the task this repository answers.
+- [ADR 0001: weather provider](docs/adr/0001-weather-provider.md): why Open-Meteo.
 - [Prompt log](docs/prompts.txt): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.
