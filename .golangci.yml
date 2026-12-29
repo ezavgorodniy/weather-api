@@ -1,0 +1,30 @@
+version: "2"
+
+linters:
+  enable:
+    - bodyclose
+    - errorlint
+    - gocritic
+    - gosec
+    - lll
+    - misspell
+    - noctx
+    - revive
+    - unconvert
+    - unparam
+  settings:
+    lll:
+      # Go standard (DevGuide), Style > Line Length: 100 characters.
+      line-length: 100
+  exclusions:
+    rules:
+      # Tests use plain http.Get against local test servers.
+      - path: _test\.go
+        linters:
+          - noctx
+          - gosec
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

@@ -6,8 +6,8 @@ Infrastructure and Site Reliability Engineer role, so the focus is on what surro
 call: observability, failure handling, health checks, and Prometheus metrics. Reviewers and anyone
 running the service locally are the audience.
 
-The repository is at its first step: project rules and documentation exist, and the Go service
-does not yet.
+The service currently serves `GET /health` with graceful shutdown on `SIGINT` and `SIGTERM`.
+The weather endpoint is not implemented yet.
 
 ## Owner
 
@@ -16,7 +16,25 @@ questions.
 
 ## Getting started
 
-You need Go 1.27 or later (`go version`). Run instructions arrive with the first Go code.
+You need Go 1.27 or later (`go version`) and, for `make check`,
+[golangci-lint](https://golangci-lint.run/) v2.
+
+```shell
+make run                          # serves on :8080
+curl -s localhost:8080/health     # {"status":"ok"}
+make check                        # format, vet, lint, unit tests at 100% coverage, build
+```
+
+Settings are environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HTTP_ADDRESS` | `:8080` | Address the server listens on |
+| `HTTP_READ_HEADER_TIMEOUT` | `5s` | Time allowed to read request headers |
+| `HTTP_READ_TIMEOUT` | `10s` | Time allowed to read the whole request |
+| `HTTP_WRITE_TIMEOUT` | `15s` | Time allowed to write the response |
+| `HTTP_IDLE_TIMEOUT` | `60s` | Keep-alive idle limit |
+| `SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests on shutdown |
 
 ## Documentation
 

@@ -56,4 +56,6 @@ Without the plugin, follow [Effective Go](https://go.dev/doc/effective_go) and
 
 ## Commands
 
-Filled in as the tooling lands; see `Makefile` once it exists.
+- `make check`: gofmt check, `go vet`, golangci-lint, unit tests with the 100% coverage gate, build.
+- `make run`: run locally on `:8080`.
+- `make cover`: coverage gate only (`scripts/coverage.sh`).
