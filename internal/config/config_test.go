@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ func TestLoadAppliesDefaultsWhenEnvironmentIsEmpty(t *testing.T) {
 		GeocodingURL:          DefaultGeocodingURL,
 		ForecastURL:           DefaultForecastURL,
 		UpstreamTimeout:       DefaultUpstreamTimeout,
+		LogLevel:              DefaultLogLevel,
 	}
 	if loadedConfig != want {
 		t.Errorf("Load() = %+v, want %+v", loadedConfig, want)
@@ -64,6 +66,7 @@ func TestLoadReadsEveryOverride(t *testing.T) {
 		EnvForecastURL:           "https://forecast.example.com/v1/forecast",
 		EnvUpstreamTimeout:       "2500ms",
 		EnvOTLPTracesEndpoint:    "http://collector:4318/v1/traces",
+		EnvLogLevel:              "debug",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v, want nil", err)
@@ -80,6 +83,7 @@ func TestLoadReadsEveryOverride(t *testing.T) {
 		ForecastURL:           "https://forecast.example.com/v1/forecast",
 		UpstreamTimeout:       2500 * time.Millisecond,
 		OTLPTracesEndpoint:    "http://collector:4318/v1/traces",
+		LogLevel:              slog.LevelDebug,
 	}
 	if loadedConfig != want {
 		t.Errorf("Load() = %+v, want %+v", loadedConfig, want)
@@ -169,5 +173,12 @@ func TestLoadRejectsInvalidOTLPEndpoint(t *testing.T) {
 	_, err := Load(fakeEnvironment(map[string]string{EnvOTLPTracesEndpoint: "collector:4318"}))
 	if err == nil || !strings.Contains(err.Error(), EnvOTLPTracesEndpoint) {
 		t.Errorf("Load() error = %v, want an error naming %s", err, EnvOTLPTracesEndpoint)
+	}
+}
+
+func TestLoadRejectsInvalidLogLevel(t *testing.T) {
+	_, err := Load(fakeEnvironment(map[string]string{EnvLogLevel: "loud"}))
+	if err == nil || !strings.Contains(err.Error(), EnvLogLevel) {
+		t.Errorf("Load() error = %v, want an error naming %s", err, EnvLogLevel)
 	}
 }

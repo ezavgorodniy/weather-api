@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -40,7 +41,7 @@ type spanExporterFactory func(
 
 // lookerInstrumenter decorates a weather looker with telemetry.
 type lookerInstrumenter func(
-	next observability.WeatherLooker, meter metric.Meter, tracer trace.Tracer,
+	next observability.WeatherLooker, meter metric.Meter, tracer trace.Tracer, logger *slog.Logger,
 ) (*observability.InstrumentedWeatherLooker, error)
 
 // runDependencies are the collaborators Run creates for production and tests replace.
@@ -51,7 +52,7 @@ type runDependencies struct {
 }
 
 // Run loads configuration through lookupEnvironment, starts the HTTP server, and blocks
-// until ctx is cancelled and the server has shut down. Status lines go to output.
+// until ctx is cancelled and the server has shut down. JSON logs go to output.
 func Run(ctx context.Context, lookupEnvironment config.LookupEnvFunc, output io.Writer) error {
 	return run(ctx, lookupEnvironment, output, runDependencies{
 		metricsRegistry:  prometheus.NewRegistry(),
@@ -78,6 +79,7 @@ func run(
 	if err != nil {
 		return err
 	}
+	logger := observability.NewLogger(output, serviceConfig.LogLevel)
 
 	telemetry, err := newTelemetry(ctx, serviceConfig, dependencies)
 	if err != nil {
@@ -94,7 +96,13 @@ func run(
 	}()
 
 	readiness := &httpapi.Readiness{}
-	handler, err := newHandler(serviceConfig, telemetry, readiness, dependencies.instrumentLooker)
+	handler, err := newHandler(handlerParts{
+		serviceConfig:    serviceConfig,
+		telemetry:        telemetry,
+		readiness:        readiness,
+		logger:           logger,
+		instrumentLooker: dependencies.instrumentLooker,
+	})
 	if err != nil {
 		return err
 	}
@@ -104,9 +112,11 @@ func run(
 	if err != nil {
 		return fmt.Errorf("listen on %q: %w", serviceConfig.HTTPAddress, err)
 	}
-	_, _ = fmt.Fprintf(output, "listening on %s\n", listener.Addr())
+	logger.InfoContext(ctx, "listening", slog.String("address", listener.Addr().String()))
 
-	return NewServer(serviceConfig, handler, readiness).Serve(ctx, listener)
+	serveErr := NewServer(serviceConfig, handler, readiness).Serve(ctx, listener)
+	logger.InfoContext(ctx, "stopped")
+	return serveErr
 }
 
 // newTelemetry builds the metric and trace pipelines, exporting spans only when an OTLP
@@ -130,32 +140,46 @@ func newTelemetry(
 	})
 }
 
-// newHandler builds the dependency graph behind the HTTP routes and instruments it.
-func newHandler(
-	serviceConfig config.Config,
-	telemetry *observability.Telemetry,
-	readiness *httpapi.Readiness,
-	instrumentLooker lookerInstrumenter,
-) (http.Handler, error) {
+// handlerParts are the inputs newHandler assembles into the HTTP handler.
+type handlerParts struct {
+	serviceConfig    config.Config
+	telemetry        *observability.Telemetry
+	readiness        *httpapi.Readiness
+	logger           *slog.Logger
+	instrumentLooker lookerInstrumenter
+}
+
+// newHandler builds the dependency graph behind the HTTP routes and wraps it in middleware.
+// Request order: tracing span, request ID, access log, panic recovery, route tracking, mux.
+func newHandler(parts handlerParts) (http.Handler, error) {
+	instrumentUpstream := func(base http.RoundTripper) http.RoundTripper {
+		// Logging sits inside the client span so upstream log lines carry its trace ID.
+		return parts.telemetry.InstrumentTransport(
+			observability.NewLoggingTransport(base, parts.logger))
+	}
 	openMeteoClient := openmeteo.NewClient(
-		newUpstreamHTTPClient(serviceConfig.UpstreamTimeout, telemetry.InstrumentTransport),
-		serviceConfig.GeocodingURL,
-		serviceConfig.ForecastURL,
+		newUpstreamHTTPClient(parts.serviceConfig.UpstreamTimeout, instrumentUpstream),
+		parts.serviceConfig.GeocodingURL,
+		parts.serviceConfig.ForecastURL,
 	)
 	weatherService := weather.NewService(openMeteoClient, openMeteoClient)
 
-	instrumentedLooker, err := instrumentLooker(
-		weatherService, telemetry.Meter(), telemetry.Tracer())
+	instrumentedLooker, err := parts.instrumentLooker(weatherService,
+		parts.telemetry.Meter(), parts.telemetry.Tracer(), parts.logger)
 	if err != nil {
 		return nil, err
 	}
 
 	router := httpapi.NewRouter(httpapi.Dependencies{
 		WeatherLooker:  instrumentedLooker,
-		Readiness:      readiness,
-		MetricsHandler: telemetry.MetricsHandler(),
+		Readiness:      parts.readiness,
+		MetricsHandler: parts.telemetry.MetricsHandler(),
 	})
-	return telemetry.InstrumentServer(serviceName, router), nil
+	return parts.telemetry.InstrumentServer(serviceName, router,
+		observability.RequestID,
+		observability.AccessLog(parts.logger),
+		httpapi.Recover(parts.logger),
+	), nil
 }
 
 // newUpstreamHTTPClient returns a client whose Timeout bounds each upstream call end to end.

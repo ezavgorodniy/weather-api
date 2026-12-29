@@ -120,10 +120,20 @@ func (telemetry *Telemetry) Tracer() trace.Tracer {
 // pattern. Using the pattern, not the raw path, keeps label cardinality bounded: a request to
 // an unknown path has no route label at all.
 //
+// middlewares run inside the span, outermost first, so they can log the trace ID. Route
+// tracking stays directly around router, which otelhttp requires because middleware that
+// copies the request would otherwise hide the matched pattern from it.
+//
 // Probe and scrape endpoints are not instrumented, so they do not drown out real traffic.
-func (telemetry *Telemetry) InstrumentServer(operation string, router http.Handler) http.Handler {
+func (telemetry *Telemetry) InstrumentServer(
+	operation string, router http.Handler, middlewares ...func(http.Handler) http.Handler,
+) http.Handler {
+	handler := otelhttp.RouteMiddleware(router)
+	for index := len(middlewares) - 1; index >= 0; index-- {
+		handler = middlewares[index](handler)
+	}
 	return otelhttp.NewHandler(
-		otelhttp.RouteMiddleware(router),
+		handler,
 		operation,
 		otelhttp.WithRouteTracking(),
 		otelhttp.WithMeterProvider(telemetry.meterProvider),

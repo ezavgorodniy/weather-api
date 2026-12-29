@@ -7,7 +7,8 @@ call: observability, failure handling, health checks, and Prometheus metrics. Re
 running the service locally are the audience.
 
 It serves `GET /weather/{location}`, liveness at `GET /health`, readiness at `GET /ready`, and
-Prometheus metrics at `GET /metrics`, with OpenTelemetry traces when an OTLP endpoint is set.
+Prometheus metrics at `GET /metrics`, writes JSON logs correlated by trace and request ID, and
+exports OpenTelemetry traces when an OTLP endpoint is set.
 It shuts down gracefully on `SIGINT` and `SIGTERM`.
 
 ## Owner
@@ -43,13 +44,14 @@ Settings are environment variables:
 | `UPSTREAM_TIMEOUT` | `5s` | Limit for each Open-Meteo call; must be below `HTTP_WRITE_TIMEOUT` |
 | `OPEN_METEO_GEOCODING_URL` | `https://geocoding-api.open-meteo.com/v1/search` | Geocoding endpoint |
 | `OPEN_METEO_FORECAST_URL` | `https://api.open-meteo.com/v1/forecast` | Forecast endpoint |
+| `LOG_LEVEL` | `info` | Minimum log level: `debug`, `info`, `warn`, or `error` |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | OTLP/HTTP traces URL; unset disables trace export |
 
 ## Documentation
 
 - [Assignment brief](docs/assignment.md): the task this repository answers.
 - [API reference](docs/api.md): endpoints, response fields, and error codes.
-- [Observability reference](docs/observability.md): metrics, traces, and health endpoints.
+- [Observability reference](docs/observability.md): metrics, logs, traces, and health endpoints.
 - [ADR 0001: weather provider](docs/adr/0001-weather-provider.md): why Open-Meteo.
 - [ADR 0002: instrumentation](docs/adr/0002-instrumentation.md): why OpenTelemetry with a Prometheus exporter.
 - [Prompt log](docs/prompts.txt): every prompt given to the AI assistant, in order.

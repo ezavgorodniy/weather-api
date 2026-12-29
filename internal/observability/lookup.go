@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -33,11 +34,12 @@ type WeatherLooker interface {
 	Lookup(ctx context.Context, location string) (weather.Report, error)
 }
 
-// InstrumentedWeatherLooker decorates a WeatherLooker with a span and outcome metrics, so the
-// domain code stays free of telemetry concerns.
+// InstrumentedWeatherLooker decorates a WeatherLooker with a span, outcome metrics, and
+// failure logs, so the domain code stays free of telemetry concerns.
 type InstrumentedWeatherLooker struct {
 	next           WeatherLooker
 	tracer         trace.Tracer
+	logger         *slog.Logger
 	lookupCounter  metric.Int64Counter
 	lookupDuration metric.Float64Histogram
 }
@@ -48,8 +50,10 @@ var _ WeatherLooker = (*InstrumentedWeatherLooker)(nil)
 //
 //	weather.lookups          counter, by outcome
 //	weather.lookup.duration  histogram in seconds, by outcome
+//
+// and logs server-side failures with their full error, which API responses leave out.
 func NewInstrumentedWeatherLooker(
-	next WeatherLooker, meter metric.Meter, tracer trace.Tracer,
+	next WeatherLooker, meter metric.Meter, tracer trace.Tracer, logger *slog.Logger,
 ) (*InstrumentedWeatherLooker, error) {
 	lookupCounter, counterErr := meter.Int64Counter("weather.lookups",
 		metric.WithDescription("Weather lookups by outcome."),
@@ -67,6 +71,7 @@ func NewInstrumentedWeatherLooker(
 	return &InstrumentedWeatherLooker{
 		next:           next,
 		tracer:         tracer,
+		logger:         logger,
 		lookupCounter:  lookupCounter,
 		lookupDuration: lookupDuration,
 	}, nil
@@ -94,7 +99,24 @@ func (looker *InstrumentedWeatherLooker) Lookup(
 		span.RecordError(err)
 		span.SetStatus(codes.Error, outcome)
 	}
+	if isServerSideOutcome(outcome) {
+		looker.logger.WarnContext(ctx, "weather lookup failed",
+			slog.String("location", location),
+			slog.String(string(outcomeAttributeKey), outcome),
+			slog.String("error", err.Error()))
+	}
 	return report, err
+}
+
+// isServerSideOutcome reports whether outcome is a failure on our side or the provider's, as
+// opposed to a bad or unknown location, which the access log already shows.
+func isServerSideOutcome(outcome string) bool {
+	switch outcome {
+	case OutcomeUpstreamTimeout, OutcomeUpstreamUnavailable, OutcomeError:
+		return true
+	default:
+		return false
+	}
 }
 
 // ClassifyLookupError maps a lookup error to one of the Outcome constants. A nil error is

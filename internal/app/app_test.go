@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -124,6 +125,7 @@ func listenOnLoopback(t *testing.T) net.Listener {
 
 // runningService is a service started by startService.
 type runningService struct {
+	output  *synchronizedBuffer
 	baseURL string
 	cancel  context.CancelFunc
 	result  chan error
@@ -145,17 +147,31 @@ func startService(
 		service.result <- run(ctx, fakeEnvironment(environment), output, dependencies)
 	}()
 
-	const listeningPrefix = "listening on "
 	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
-		if line, found := strings.CutPrefix(output.String(), listeningPrefix); found {
-			service.baseURL = "http://" + strings.TrimSpace(line)
+		if address, found := listeningAddress(output.String()); found {
+			service.baseURL = "http://" + address
+			service.output = output
 			return service
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("service never reported its address; output = %q", output.String())
 	return nil
+}
+
+// listeningAddress finds the address in the service's "listening" log record.
+func listeningAddress(logOutput string) (string, bool) {
+	for _, line := range strings.Split(logOutput, "\n") {
+		var record struct {
+			Message string `json:"msg"`
+			Address string `json:"address"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Message == "listening" {
+			return record.Address, true
+		}
+	}
+	return "", false
 }
 
 // stop cancels the service and returns the error run produced.
@@ -239,6 +255,8 @@ func TestRunServesEveryEndpoint(t *testing.T) {
 			statusCode, body)
 	}
 
+	assertWeatherRequestLogged(t, service)
+
 	_, metrics := get(t, service.baseURL+"/metrics")
 	for _, wantMetric := range []string{
 		`weather_lookups_total{outcome="success"`,
@@ -261,18 +279,61 @@ func TestRunServesEveryEndpoint(t *testing.T) {
 			t.Errorf("exported spans %v do not include %q", spanNames, wantSpan)
 		}
 	}
-	// One client span per upstream call: geocoding, then forecast.
-	const upstreamCallsPerLookup = 2
+	// One client span per upstream call (geocoding, then forecast) for each of the two
+	// lookups this test makes.
+	const (
+		upstreamCallsPerLookup = 2
+		lookupsMade            = 2
+	)
 	clientSpanCount := 0
 	for _, spanName := range spanNames {
 		if spanName == http.MethodGet {
 			clientSpanCount++
 		}
 	}
-	if clientSpanCount != upstreamCallsPerLookup {
+	if clientSpanCount != upstreamCallsPerLookup*lookupsMade {
 		t.Errorf("exported %d client spans in %v, want %d",
-			clientSpanCount, spanNames, upstreamCallsPerLookup)
+			clientSpanCount, spanNames, upstreamCallsPerLookup*lookupsMade)
 	}
+}
+
+// assertWeatherRequestLogged checks a request ID is echoed and that its access log line
+// carries the route and the correlation IDs.
+func assertWeatherRequestLogged(t *testing.T, service *runningService) {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodGet, service.baseURL+"/weather/London", http.NoBody)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	request.Header.Set("X-Request-ID", "e2e-request-42")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET /weather/London: %v", err)
+	}
+	_ = response.Body.Close()
+	if echoed := response.Header.Get("X-Request-ID"); echoed != "e2e-request-42" {
+		t.Errorf("X-Request-ID = %q, want the caller's ID echoed", echoed)
+	}
+
+	for _, line := range strings.Split(service.output.String(), "\n") {
+		var record struct {
+			Message   string `json:"msg"`
+			Route     string `json:"route"`
+			Status    int    `json:"status"`
+			RequestID string `json:"request_id"`
+			TraceID   string `json:"trace_id"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || record.RequestID != "e2e-request-42" ||
+			record.Message != "request" {
+			continue
+		}
+		if record.Route != "GET /weather/{location}" || record.Status != http.StatusOK ||
+			record.TraceID == "" {
+			t.Errorf("access log = %s, want route, status 200, and a trace ID", line)
+		}
+		return
+	}
+	t.Errorf("no access log line for request e2e-request-42 in %q", service.output.String())
 }
 
 func TestRunWithoutTraceEndpointDoesNotCreateExporter(t *testing.T) {
@@ -310,7 +371,7 @@ func TestRunReportsStartupFailures(t *testing.T) {
 
 	instrumentFailure := testDependencies(nil)
 	instrumentFailure.instrumentLooker = func(
-		observability.WeatherLooker, metric.Meter, trace.Tracer,
+		observability.WeatherLooker, metric.Meter, trace.Tracer, *slog.Logger,
 	) (*observability.InstrumentedWeatherLooker, error) {
 		return nil, errors.New("bad instruments")
 	}
@@ -394,8 +455,8 @@ func TestRunStartsAndStopsWithProductionDependencies(t *testing.T) {
 	if err != nil {
 		t.Errorf("Run() error = %v, want nil", err)
 	}
-	if !strings.Contains(output.String(), "listening on") {
-		t.Errorf("output = %q, want the listening address", output.String())
+	if _, found := listeningAddress(output.String()); !found {
+		t.Errorf("output = %q, want a listening log record", output.String())
 	}
 }
 

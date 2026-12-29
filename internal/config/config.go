@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"time"
 )
@@ -24,6 +25,7 @@ const (
 	// EnvOTLPTracesEndpoint is the OpenTelemetry-standard variable for the OTLP/HTTP traces
 	// URL, such as http://localhost:4318/v1/traces.
 	EnvOTLPTracesEndpoint = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+	EnvLogLevel           = "LOG_LEVEL"
 )
 
 // Defaults applied when an environment variable is unset or empty.
@@ -37,6 +39,7 @@ const (
 	DefaultGeocodingURL          = "https://geocoding-api.open-meteo.com/v1/search"
 	DefaultForecastURL           = "https://api.open-meteo.com/v1/forecast"
 	DefaultUpstreamTimeout       = 5 * time.Second
+	DefaultLogLevel              = slog.LevelInfo
 )
 
 // LookupEnvFunc matches os.LookupEnv so tests can supply a fake environment.
@@ -68,6 +71,8 @@ type Config struct {
 	UpstreamTimeout time.Duration
 	// OTLPTracesEndpoint is where spans are exported. Empty disables trace export.
 	OTLPTracesEndpoint string
+	// LogLevel is the minimum level logged: debug, info, warn, or error.
+	LogLevel slog.Level
 }
 
 // durationSetting ties one environment variable to the Config field it populates.
@@ -159,6 +164,13 @@ func Load(lookupEnvironment LookupEnvFunc) (Config, error) {
 		if err := validateHTTPURL(loadedConfig.OTLPTracesEndpoint); err != nil {
 			validationErrors = append(validationErrors,
 				fmt.Errorf("%s: %w", EnvOTLPTracesEndpoint, err))
+		}
+	}
+
+	loadedConfig.LogLevel = DefaultLogLevel
+	if rawLevel := stringOrDefault(lookupEnvironment, EnvLogLevel, ""); rawLevel != "" {
+		if err := loadedConfig.LogLevel.UnmarshalText([]byte(rawLevel)); err != nil {
+			validationErrors = append(validationErrors, fmt.Errorf("%s: %w", EnvLogLevel, err))
 		}
 	}
 

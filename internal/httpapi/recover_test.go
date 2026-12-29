@@ -1,0 +1,60 @@
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestRecoverTurnsPanicIntoJSONError(t *testing.T) {
+	logOutput := &bytes.Buffer{}
+	handler := Recover(slog.New(slog.NewJSONHandler(logOutput, nil)))(http.HandlerFunc(
+		func(http.ResponseWriter, *http.Request) { panic("boom") }))
+
+	responseRecorder := serve(handler, http.MethodGet, "/weather/London")
+
+	if responseRecorder.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", responseRecorder.Code, http.StatusInternalServerError)
+	}
+	var errorResponse ErrorResponse
+	if err := json.NewDecoder(responseRecorder.Body).Decode(&errorResponse); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if errorResponse.Error.Code != ErrorCodeInternal {
+		t.Errorf("error code = %q, want %q", errorResponse.Error.Code, ErrorCodeInternal)
+	}
+	if !strings.Contains(logOutput.String(), "handler panicked") ||
+		!strings.Contains(logOutput.String(), "boom") ||
+		!strings.Contains(logOutput.String(), "goroutine") {
+		t.Errorf("log = %q, want the panic value and stack", logOutput.String())
+	}
+}
+
+func TestRecoverPassesThroughNormalResponses(t *testing.T) {
+	handler := Recover(slog.New(slog.DiscardHandler))(http.HandlerFunc(
+		func(responseWriter http.ResponseWriter, _ *http.Request) {
+			responseWriter.WriteHeader(http.StatusTeapot)
+		}))
+
+	if code := serve(handler, http.MethodGet, "/").Code; code != http.StatusTeapot {
+		t.Errorf("status = %d, want %d", code, http.StatusTeapot)
+	}
+}
+
+func TestRecoverRepanicsAbortHandler(t *testing.T) {
+	handler := Recover(slog.New(slog.DiscardHandler))(http.HandlerFunc(
+		func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+
+	defer func() {
+		recovered := recover()
+		err, isError := recovered.(error)
+		if !isError || !errors.Is(err, http.ErrAbortHandler) {
+			t.Errorf("recovered %v, want http.ErrAbortHandler re-panicked", recovered)
+		}
+	}()
+	serve(handler, http.MethodGet, "/")
+}

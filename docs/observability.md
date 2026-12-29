@@ -5,8 +5,8 @@ audience: [operators, reviewers]
 
 # Observability reference
 
-The service exposes Prometheus metrics at `GET /metrics` and exports traces over OTLP/HTTP when
-configured. [ADR 0002](adr/0002-instrumentation.md) explains the choices.
+The service exposes Prometheus metrics at `GET /metrics`, writes JSON logs to standard output,
+and exports traces over OTLP/HTTP when configured. [ADR 0002](adr/0002-instrumentation.md) explains the choices.
 
 ## Metrics
 
@@ -44,6 +44,28 @@ spans. Other `OTEL_EXPORTER_OTLP_*` variables, such as headers, are honored. A l
 - `GET /weather/{location}`: the server span.
 - `weather.Lookup`: the domain operation, with `outcome` and the location query.
 - Two `GET` client spans: the geocoding and forecast calls, which carry `traceparent` upstream.
+
+## Logs
+
+Logs are JSON lines on standard output, at `LOG_LEVEL` (`debug`, `info`, `warn`, or `error`;
+default `info`) and above. Every line logged during a request carries `trace_id`, `span_id`,
+and `request_id`, so one request can be followed across log lines and into its trace.
+
+`request_id` is the caller's `X-Request-ID` header when it is 1 to 128 characters of letters,
+digits, `-`, `_`, or `.`; otherwise it is the trace ID. It is returned in the `X-Request-ID`
+response header.
+
+| Message | Level | Fields |
+|---|---|---|
+| `request` | `info`, or `error` for 5xx | `method`, `path`, `route`, `status`, `duration_ms` |
+| `upstream request` | `debug`, or `warn` for 5xx | `method`, `host`, `path`, `status`, `duration_ms` |
+| `upstream request failed` | `warn` | `method`, `host`, `path`, `duration_ms`, `error` |
+| `weather lookup failed` | `warn` | `location`, `outcome`, `error`: the provider's own error text |
+| `handler panicked` | `error` | `panic`, `stack` |
+| `listening`, `stopped` | `info` | `address` |
+
+Requests to `/health`, `/ready`, and `/metrics` are not logged. Upstream query strings are left
+out of logs.
 
 ## Health
 

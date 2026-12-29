@@ -1,12 +1,15 @@
 package observability
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/ezavgorodniy/weather-api/internal/weather"
 )
@@ -186,9 +190,11 @@ func TestInstrumentTransportRecordsClientMetricsAndPropagates(t *testing.T) {
 func TestInstrumentedLookerRecordsOutcomes(t *testing.T) {
 	spanExporter := tracetest.NewInMemoryExporter()
 	telemetry := newTestTelemetry(t, spanExporter)
+	logOutput := &bytes.Buffer{}
 
 	failingLookup := &fakeLooker{err: fmt.Errorf("forecast: %w", weather.ErrUpstreamTimeout)}
-	looker, err := NewInstrumentedWeatherLooker(failingLookup, telemetry.Meter(), telemetry.Tracer())
+	looker, err := NewInstrumentedWeatherLooker(
+		failingLookup, telemetry.Meter(), telemetry.Tracer(), NewLogger(logOutput, slog.LevelInfo))
 	if err != nil {
 		t.Fatalf("NewInstrumentedWeatherLooker() error = %v", err)
 	}
@@ -197,7 +203,7 @@ func TestInstrumentedLookerRecordsOutcomes(t *testing.T) {
 	}
 
 	succeedingLooker, err := NewInstrumentedWeatherLooker(
-		&fakeLooker{}, telemetry.Meter(), telemetry.Tracer())
+		&fakeLooker{}, telemetry.Meter(), telemetry.Tracer(), NewLogger(logOutput, slog.LevelInfo))
 	if err != nil {
 		t.Fatalf("NewInstrumentedWeatherLooker() error = %v", err)
 	}
@@ -205,6 +211,11 @@ func TestInstrumentedLookerRecordsOutcomes(t *testing.T) {
 		t.Fatalf("Lookup() error = %v, want nil", err)
 	}
 
+	// Only the upstream failure is logged; the access log covers the rest.
+	assertContains(t, logOutput.String(), "weather lookup failed", "Slowtown", "upstream timeout")
+	if strings.Count(logOutput.String(), "\n") != 1 {
+		t.Errorf("log = %q, want exactly one line", logOutput.String())
+	}
 	assertContains(t, scrape(t, telemetry),
 		`weather_lookups_total{outcome="upstream_timeout"`,
 		`weather_lookups_total{outcome="success"`,
@@ -225,7 +236,7 @@ func TestInstrumentedLookerRecordsOutcomes(t *testing.T) {
 }
 
 func TestNewInstrumentedLookerReportsInstrumentFailure(t *testing.T) {
-	_, err := NewInstrumentedWeatherLooker(&fakeLooker{}, failingMeter{}, nil)
+	_, err := NewInstrumentedWeatherLooker(&fakeLooker{}, failingMeter{}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "counter refused") {
 		t.Errorf("NewInstrumentedWeatherLooker() error = %v, want the instrument error", err)
 	}
@@ -244,5 +255,45 @@ func TestClassifyLookupError(t *testing.T) {
 		if outcome := ClassifyLookupError(err); outcome != wantOutcome {
 			t.Errorf("ClassifyLookupError(%v) = %q, want %q", err, outcome, wantOutcome)
 		}
+	}
+}
+
+func TestIsServerSideOutcome(t *testing.T) {
+	serverSide := map[string]bool{
+		OutcomeSuccess: false, OutcomeInvalidLocation: false, OutcomeLocationNotFound: false,
+		OutcomeUpstreamTimeout: true, OutcomeUpstreamUnavailable: true, OutcomeError: true,
+	}
+	for outcome, want := range serverSide {
+		if got := isServerSideOutcome(outcome); got != want {
+			t.Errorf("isServerSideOutcome(%q) = %v, want %v", outcome, got, want)
+		}
+	}
+}
+
+func TestInstrumentServerRunsMiddlewaresInsideSpanInOrder(t *testing.T) {
+	telemetry := newTestTelemetry(t, tracetest.NewInMemoryExporter())
+
+	var calls []string
+	recordingMiddleware := func(name string) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+				spanContext := trace.SpanContextFromContext(request.Context())
+				calls = append(calls, fmt.Sprintf("%s:span=%v", name, spanContext.IsValid()))
+				next.ServeHTTP(responseWriter, request)
+			})
+		}
+	}
+	router := http.NewServeMux()
+	router.HandleFunc("GET /items", func(http.ResponseWriter, *http.Request) {
+		calls = append(calls, "handler")
+	})
+
+	handler := telemetry.InstrumentServer("test-operation", router,
+		recordingMiddleware("outer"), recordingMiddleware("inner"))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/items", nil))
+
+	want := []string{"outer:span=true", "inner:span=true", "handler"}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls = %v, want %v", calls, want)
 	}
 }
