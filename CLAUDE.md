@@ -1,0 +1,46 @@
+# CLAUDE.md — weather-api
+
+Project rules for AI-assisted work in this repository. These are binding for every change.
+
+## What this is
+
+A take-home assessment: a production-ready Go HTTP service that looks up current weather from a
+third-party API ([Open-Meteo](https://open-meteo.com/), no API key) and demonstrates observability,
+failure handling, and operational practice. The assignment text is in `README.md`.
+
+## Rules
+
+1. **Go only.** The service, tests, and tooling helpers are written in Go. Shell is allowed only for
+   thin scripts under `scripts/`.
+2. **Log every prompt.** Append each user prompt verbatim to `docs/prompts.txt` (numbered, dated
+   separator) and commit it with the step it triggered.
+3. **This file holds the rules.** When the user adds or changes a rule, update this file in the same
+   step.
+4. **Use the skills.** Before writing or reviewing Go, invoke `tm:coding-standards` (Go) and follow it;
+   cite the section applied when it drives a decision. Use `tm:documentation-writer` for README and
+   `docs/`, and `tm:describing-changes` for commit messages.
+5. **Commit every step.** One commit per step, ending with
+   `Co-Authored-By: Claude Code <noreply@anthropic.com>`. Commit only; push when the user asks.
+6. **Weather API.** The domain is weather lookup via Open-Meteo (geocoding + forecast APIs).
+7. **100% unit-test coverage and SOLID.** `scripts/coverage.sh` fails below 100.0% for
+   `./internal/...`. Keep interfaces small and defined by the consumer, inject dependencies through
+   constructors, and use no package-level mutable state (logger, metrics registry, HTTP client are
+   all injected). The only exclusion is `cmd/weather-api/main.go`, a shim that calls
+   `app.Run` and `os.Exit`; all logic lives in `internal/`.
+8. **No extra features yet.** Throttling/rate limiting is out of scope for the initial
+   implementation. Add such features only when the user asks for them.
+9. **Always working.** Every commit builds, passes `make check`, and runs.
+10. **CI.** GitHub Actions run lint, unit tests with the coverage gate, and e2e tests on every push
+    and pull request.
+11. **E2E tests.** `scripts/e2e.sh` runs the black-box suite in `test/e2e` locally against a stub
+    upstream (hermetic) or the real Open-Meteo (`E2E_LIVE=1`); CI runs the same script.
+
+## Skills setup (local only)
+
+The `tm` plugin comes from an internal marketplace and is enabled in
+`.claude/settings.local.json`, which is gitignored. Do not copy internal standards text into this
+public repository.
+
+## Commands
+
+Filled in as the tooling lands; see `Makefile` once it exists.
