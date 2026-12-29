@@ -27,6 +27,9 @@ func TestLoadAppliesDefaultsWhenEnvironmentIsEmpty(t *testing.T) {
 		HTTPWriteTimeout:      DefaultHTTPWriteTimeout,
 		HTTPIdleTimeout:       DefaultHTTPIdleTimeout,
 		ShutdownTimeout:       DefaultShutdownTimeout,
+		GeocodingURL:          DefaultGeocodingURL,
+		ForecastURL:           DefaultForecastURL,
+		UpstreamTimeout:       DefaultUpstreamTimeout,
 	}
 	if loadedConfig != want {
 		t.Errorf("Load() = %+v, want %+v", loadedConfig, want)
@@ -57,6 +60,9 @@ func TestLoadReadsEveryOverride(t *testing.T) {
 		EnvHTTPWriteTimeout:      "3s",
 		EnvHTTPIdleTimeout:       "4s",
 		EnvShutdownTimeout:       "500ms",
+		EnvGeocodingURL:          "http://127.0.0.1:1/search",
+		EnvForecastURL:           "https://forecast.example.com/v1/forecast",
+		EnvUpstreamTimeout:       "2500ms",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v, want nil", err)
@@ -69,6 +75,9 @@ func TestLoadReadsEveryOverride(t *testing.T) {
 		HTTPWriteTimeout:      3 * time.Second,
 		HTTPIdleTimeout:       4 * time.Second,
 		ShutdownTimeout:       500 * time.Millisecond,
+		GeocodingURL:          "http://127.0.0.1:1/search",
+		ForecastURL:           "https://forecast.example.com/v1/forecast",
+		UpstreamTimeout:       2500 * time.Millisecond,
 	}
 	if loadedConfig != want {
 		t.Errorf("Load() = %+v, want %+v", loadedConfig, want)
@@ -114,5 +123,42 @@ func TestLoadReportsAllInvalidValuesAtOnce(t *testing.T) {
 		if !strings.Contains(err.Error(), key) {
 			t.Errorf("error %q does not name %s", err, key)
 		}
+	}
+}
+
+func TestLoadRejectsInvalidURLs(t *testing.T) {
+	testCases := []struct {
+		name             string
+		rawURL           string
+		wantErrorContain string
+	}{
+		{name: "unparsable", rawURL: "http://[::1", wantErrorContain: "missing ']'"},
+		{name: "wrong scheme", rawURL: "ftp://example.com", wantErrorContain: "scheme"},
+		{name: "relative", rawURL: "/v1/search", wantErrorContain: "scheme"},
+		{name: "no host", rawURL: "http:///v1/search", wantErrorContain: "host"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := Load(fakeEnvironment(map[string]string{EnvForecastURL: testCase.rawURL}))
+			if err == nil {
+				t.Fatal("Load() error = nil, want an error")
+			}
+			if !strings.Contains(err.Error(), EnvForecastURL) ||
+				!strings.Contains(err.Error(), testCase.wantErrorContain) {
+				t.Errorf("error %q, want it to name %s and contain %q",
+					err, EnvForecastURL, testCase.wantErrorContain)
+			}
+		})
+	}
+}
+
+func TestLoadRequiresUpstreamTimeoutShorterThanWriteTimeout(t *testing.T) {
+	_, err := Load(fakeEnvironment(map[string]string{
+		EnvUpstreamTimeout:  "15s",
+		EnvHTTPWriteTimeout: "15s",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "must be shorter than") {
+		t.Errorf("Load() error = %v, want an ordering error", err)
 	}
 }

@@ -6,8 +6,8 @@ Infrastructure and Site Reliability Engineer role, so the focus is on what surro
 call: observability, failure handling, health checks, and Prometheus metrics. Reviewers and anyone
 running the service locally are the audience.
 
-The service currently serves `GET /health` with graceful shutdown on `SIGINT` and `SIGTERM`.
-The weather endpoint is not implemented yet.
+It serves `GET /weather/{location}` and `GET /health`, and shuts down gracefully on `SIGINT`
+and `SIGTERM`.
 
 ## Owner
 
@@ -20,9 +20,12 @@ You need Go 1.27 or later (`go version`) and, for `make check`,
 [golangci-lint](https://golangci-lint.run/) v2.
 
 ```shell
-make run                          # serves on :8080
-curl -s localhost:8080/health     # {"status":"ok"}
-make check                        # format, vet, lint, unit tests at 100% coverage, build
+make run                               # serves on :8080
+curl -s localhost:8080/weather/London  # current weather as JSON
+curl -s localhost:8080/health          # {"status":"ok"}
+make check                             # format, vet, lint, unit tests at 100% coverage, build
+make e2e                               # end-to-end suite against a stub Open-Meteo
+make e2e-live                          # end-to-end suite against the real Open-Meteo
 ```
 
 Settings are environment variables:
@@ -35,10 +38,14 @@ Settings are environment variables:
 | `HTTP_WRITE_TIMEOUT` | `15s` | Time allowed to write the response |
 | `HTTP_IDLE_TIMEOUT` | `60s` | Keep-alive idle limit |
 | `SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests on shutdown |
+| `UPSTREAM_TIMEOUT` | `5s` | Limit for each Open-Meteo call; must be below `HTTP_WRITE_TIMEOUT` |
+| `OPEN_METEO_GEOCODING_URL` | `https://geocoding-api.open-meteo.com/v1/search` | Geocoding endpoint |
+| `OPEN_METEO_FORECAST_URL` | `https://api.open-meteo.com/v1/forecast` | Forecast endpoint |
 
 ## Documentation
 
 - [Assignment brief](docs/assignment.md): the task this repository answers.
+- [API reference](docs/api.md): endpoints, response fields, and error codes.
 - [ADR 0001: weather provider](docs/adr/0001-weather-provider.md): why Open-Meteo.
 - [Prompt log](docs/prompts.txt): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.

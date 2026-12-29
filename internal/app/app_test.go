@@ -3,9 +3,11 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -107,6 +109,66 @@ func TestRunServesHealthAndShutsDownOnCancel(t *testing.T) {
 		}
 	case <-time.After(testWaitTimeout):
 		t.Fatal("Run did not return after cancel")
+	}
+}
+
+func TestRunServesWeatherThroughOpenMeteo(t *testing.T) {
+	fakeOpenMeteo := httptest.NewServer(http.HandlerFunc(
+		func(responseWriter http.ResponseWriter, request *http.Request) {
+			switch request.URL.Path {
+			case "/search":
+				_, _ = responseWriter.Write([]byte(`{"results":[{"name":"London",` +
+					`"country":"United Kingdom","latitude":51.5,"longitude":-0.12}]}`))
+			case "/forecast":
+				_, _ = responseWriter.Write([]byte(`{"current":{"time":1798583400,` +
+					`"temperature_2m":11.0,"weather_code":3}}`))
+			default:
+				http.NotFound(responseWriter, request)
+			}
+		}))
+	defer fakeOpenMeteo.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	output := &synchronizedBuffer{}
+	runResult := make(chan error, 1)
+	go func() {
+		runResult <- Run(ctx, fakeEnvironment(map[string]string{
+			config.EnvHTTPAddress:  "127.0.0.1:0",
+			config.EnvGeocodingURL: fakeOpenMeteo.URL + "/search",
+			config.EnvForecastURL:  fakeOpenMeteo.URL + "/forecast",
+		}), output)
+	}()
+
+	address := waitForListeningAddress(t, output)
+	response, err := http.Get("http://" + address + "/weather/London")
+	if err != nil {
+		t.Fatalf("GET /weather/London: %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	var body struct {
+		Location struct {
+			Name string `json:"name"`
+		} `json:"location"`
+		Current struct {
+			TemperatureCelsius float64 `json:"temperature_celsius"`
+			Description        string  `json:"description"`
+		} `json:"current"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if response.StatusCode != http.StatusOK || body.Location.Name != "London" ||
+		body.Current.TemperatureCelsius != 11 || body.Current.Description != "Overcast" {
+		t.Errorf("status %d, body %+v; want 200 with London at 11°C, Overcast",
+			response.StatusCode, body)
+	}
+
+	cancel()
+	if err := <-runResult; err != nil {
+		t.Errorf("Run() error = %v, want nil", err)
 	}
 }
 

@@ -2,15 +2,28 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+
+	"github.com/ezavgorodniy/weather-api/internal/weather"
 )
 
 // Route patterns served by the router. They use the Go 1.22+ ServeMux method and wildcard
 // syntax, so the router rejects wrong methods with 405 without extra code.
 const (
-	RouteHealth = "GET /health"
+	RouteHealth  = "GET /health"
+	RouteWeather = "GET /weather/{location}"
 )
+
+// locationPathValue is the wildcard name in RouteWeather.
+const locationPathValue = "location"
+
+// WeatherLooker is what the weather handler needs from the domain layer. weather.Service
+// satisfies it; tests substitute a fake.
+type WeatherLooker interface {
+	Lookup(ctx context.Context, location string) (weather.Report, error)
+}
 
 // HealthResponse is the body returned by the liveness endpoint.
 type HealthResponse struct {
@@ -21,9 +34,10 @@ type HealthResponse struct {
 const healthStatusOK = "ok"
 
 // NewRouter returns the HTTP handler for every route the service exposes.
-func NewRouter() http.Handler {
+func NewRouter(weatherLooker WeatherLooker) http.Handler {
 	router := http.NewServeMux()
 	router.HandleFunc(RouteHealth, handleHealth)
+	router.Handle(RouteWeather, &weatherHandler{weatherLooker: weatherLooker})
 	return router
 }
 

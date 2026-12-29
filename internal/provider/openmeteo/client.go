@@ -1,0 +1,193 @@
+// Package openmeteo implements the weather provider interfaces against the Open-Meteo
+// geocoding and forecast APIs (https://open-meteo.com/en/docs).
+package openmeteo
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ezavgorodniy/weather-api/internal/weather"
+)
+
+// Request parameters and limits.
+const (
+	// currentVariables are the Open-Meteo "current" fields the client asks for.
+	currentVariables = "temperature_2m,relative_humidity_2m,apparent_temperature," +
+		"weather_code,wind_speed_10m,wind_direction_10m"
+	// maxResponseBytes caps how much of an upstream body is read, so a misbehaving upstream
+	// cannot exhaust memory. Real responses are under 2 KiB.
+	maxResponseBytes = 1 << 20
+	// maxErrorReasonBytes caps how much of an error body is quoted in an error message.
+	maxErrorReasonBytes = 512
+)
+
+// Client calls the Open-Meteo APIs. It is safe for concurrent use.
+type Client struct {
+	httpClient   *http.Client
+	geocodingURL string
+	forecastURL  string
+}
+
+var (
+	_ weather.Geocoder          = (*Client)(nil)
+	_ weather.ConditionsFetcher = (*Client)(nil)
+)
+
+// NewClient returns a Client that sends requests through httpClient. The caller owns the
+// client's timeout and transport, so it can share connection pools and instrumentation.
+func NewClient(httpClient *http.Client, geocodingURL, forecastURL string) *Client {
+	return &Client{httpClient: httpClient, geocodingURL: geocodingURL, forecastURL: forecastURL}
+}
+
+// geocodingResponse is the subset of the geocoding API response the client reads.
+type geocodingResponse struct {
+	Results []struct {
+		Name      string  `json:"name"`
+		Admin1    string  `json:"admin1"`
+		Country   string  `json:"country"`
+		Latitude  float64 `json:"latitude"`
+		Longitude float64 `json:"longitude"`
+		Timezone  string  `json:"timezone"`
+	} `json:"results"`
+}
+
+// Geocode resolves name to the best-matching place. Open-Meteo reports "no match" as a
+// successful response with no results, which becomes weather.ErrLocationNotFound.
+func (client *Client) Geocode(ctx context.Context, name string) (weather.Location, error) {
+	query := url.Values{
+		"name":     {name},
+		"count":    {"1"},
+		"language": {"en"},
+		"format":   {"json"},
+	}
+
+	var response geocodingResponse
+	if err := client.getJSON(ctx, client.geocodingURL, query, &response); err != nil {
+		return weather.Location{}, fmt.Errorf("geocoding: %w", err)
+	}
+	if len(response.Results) == 0 {
+		return weather.Location{}, weather.ErrLocationNotFound
+	}
+
+	bestMatch := response.Results[0]
+	return weather.Location{
+		Name:      bestMatch.Name,
+		Region:    bestMatch.Admin1,
+		Country:   bestMatch.Country,
+		Latitude:  bestMatch.Latitude,
+		Longitude: bestMatch.Longitude,
+		Timezone:  bestMatch.Timezone,
+	}, nil
+}
+
+// forecastResponse is the subset of the forecast API response the client reads. Current is a
+// pointer so a response without the block is detected rather than read as all zeros.
+type forecastResponse struct {
+	Current *struct {
+		// Time is Unix seconds because the request sets timeformat=unixtime.
+		Time                int64   `json:"time"`
+		Temperature         float64 `json:"temperature_2m"`
+		RelativeHumidity    float64 `json:"relative_humidity_2m"`
+		ApparentTemperature float64 `json:"apparent_temperature"`
+		WeatherCode         int     `json:"weather_code"`
+		WindSpeed           float64 `json:"wind_speed_10m"`
+		WindDirection       float64 `json:"wind_direction_10m"`
+	} `json:"current"`
+}
+
+// CurrentConditions returns the latest observation at the coordinate. Units are the API
+// defaults: degrees Celsius, percent, km/h, and degrees.
+func (client *Client) CurrentConditions(
+	ctx context.Context, latitude, longitude float64,
+) (weather.Conditions, error) {
+	query := url.Values{
+		"latitude":   {strconv.FormatFloat(latitude, 'f', -1, 64)},
+		"longitude":  {strconv.FormatFloat(longitude, 'f', -1, 64)},
+		"current":    {currentVariables},
+		"timeformat": {"unixtime"},
+	}
+
+	var response forecastResponse
+	if err := client.getJSON(ctx, client.forecastURL, query, &response); err != nil {
+		return weather.Conditions{}, fmt.Errorf("forecast: %w", err)
+	}
+	if response.Current == nil {
+		return weather.Conditions{}, fmt.Errorf(
+			"forecast: %w: response has no current block", weather.ErrUpstreamUnavailable)
+	}
+
+	current := response.Current
+	return weather.Conditions{
+		ObservedAt:                 time.Unix(current.Time, 0).UTC(),
+		TemperatureCelsius:         current.Temperature,
+		ApparentTemperatureCelsius: current.ApparentTemperature,
+		RelativeHumidityPercent:    current.RelativeHumidity,
+		WindSpeedKilometersPerHour: current.WindSpeed,
+		WindDirectionDegrees:       current.WindDirection,
+		WeatherCode:                current.WeatherCode,
+	}, nil
+}
+
+// getJSON sends a GET to endpointURL with query and decodes a 2xx JSON body into target.
+// Every failure wraps weather.ErrUpstreamTimeout or weather.ErrUpstreamUnavailable.
+func (client *Client) getJSON(
+	ctx context.Context, endpointURL string, query url.Values, target any,
+) error {
+	request, err := http.NewRequestWithContext(
+		ctx, http.MethodGet, endpointURL+"?"+query.Encode(), http.NoBody)
+	if err != nil {
+		return fmt.Errorf("%w: build request: %w", weather.ErrUpstreamUnavailable, err)
+	}
+	request.Header.Set("Accept", "application/json")
+
+	response, err := client.httpClient.Do(request)
+	if err != nil {
+		return classifyTransportError(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	limitedBody := io.LimitReader(response.Body, maxResponseBytes)
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("%w: status %d: %s",
+			weather.ErrUpstreamUnavailable, response.StatusCode, errorReason(limitedBody))
+	}
+
+	if err := json.NewDecoder(limitedBody).Decode(target); err != nil {
+		return fmt.Errorf("%w: decode response: %w", weather.ErrUpstreamUnavailable, err)
+	}
+	return nil
+}
+
+// classifyTransportError separates timeouts, which callers report as 504, from every other
+// transport failure. Both the client's own timeout and an expired request context count.
+func classifyTransportError(err error) error {
+	var networkError net.Error
+	if errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &networkError) && networkError.Timeout()) {
+		return fmt.Errorf("%w: %w", weather.ErrUpstreamTimeout, err)
+	}
+	return fmt.Errorf("%w: %w", weather.ErrUpstreamUnavailable, err)
+}
+
+// errorReason extracts Open-Meteo's {"error": true, "reason": "..."} message from an error
+// body, or quotes the start of the body when it is not in that shape.
+func errorReason(body io.Reader) string {
+	rawBody, _ := io.ReadAll(io.LimitReader(body, maxErrorReasonBytes))
+
+	var structuredError struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(rawBody, &structuredError) == nil && structuredError.Reason != "" {
+		return structuredError.Reason
+	}
+	return strings.TrimSpace(string(rawBody))
+}

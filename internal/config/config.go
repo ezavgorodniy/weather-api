@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"time"
 )
 
@@ -17,6 +18,9 @@ const (
 	EnvHTTPWriteTimeout      = "HTTP_WRITE_TIMEOUT"
 	EnvHTTPIdleTimeout       = "HTTP_IDLE_TIMEOUT"
 	EnvShutdownTimeout       = "SHUTDOWN_TIMEOUT"
+	EnvGeocodingURL          = "OPEN_METEO_GEOCODING_URL"
+	EnvForecastURL           = "OPEN_METEO_FORECAST_URL"
+	EnvUpstreamTimeout       = "UPSTREAM_TIMEOUT"
 )
 
 // Defaults applied when an environment variable is unset or empty.
@@ -27,6 +31,9 @@ const (
 	DefaultHTTPWriteTimeout      = 15 * time.Second
 	DefaultHTTPIdleTimeout       = 60 * time.Second
 	DefaultShutdownTimeout       = 10 * time.Second
+	DefaultGeocodingURL          = "https://geocoding-api.open-meteo.com/v1/search"
+	DefaultForecastURL           = "https://api.open-meteo.com/v1/forecast"
+	DefaultUpstreamTimeout       = 5 * time.Second
 )
 
 // LookupEnvFunc matches os.LookupEnv so tests can supply a fake environment.
@@ -48,6 +55,14 @@ type Config struct {
 	HTTPIdleTimeout time.Duration
 	// ShutdownTimeout bounds graceful shutdown before in-flight requests are abandoned.
 	ShutdownTimeout time.Duration
+	// GeocodingURL is the Open-Meteo geocoding search endpoint.
+	GeocodingURL string
+	// ForecastURL is the Open-Meteo forecast endpoint.
+	ForecastURL string
+	// UpstreamTimeout bounds each call to an upstream API, including reading the body.
+	// It must be shorter than HTTPWriteTimeout so the client gets a 504, not a dropped
+	// connection.
+	UpstreamTimeout time.Duration
 }
 
 // durationSetting ties one environment variable to the Config field it populates.
@@ -62,6 +77,33 @@ type durationSetting struct {
 func Load(lookupEnvironment LookupEnvFunc) (Config, error) {
 	loadedConfig := Config{
 		HTTPAddress: stringOrDefault(lookupEnvironment, EnvHTTPAddress, DefaultHTTPAddress),
+	}
+
+	var validationErrors []error
+	urlSettings := []struct {
+		environmentKey string
+		defaultValue   string
+		target         *string
+	}{
+		{
+			environmentKey: EnvGeocodingURL,
+			defaultValue:   DefaultGeocodingURL,
+			target:         &loadedConfig.GeocodingURL,
+		},
+		{
+			environmentKey: EnvForecastURL,
+			defaultValue:   DefaultForecastURL,
+			target:         &loadedConfig.ForecastURL,
+		},
+	}
+	for _, setting := range urlSettings {
+		rawURL := stringOrDefault(lookupEnvironment, setting.environmentKey, setting.defaultValue)
+		if err := validateHTTPURL(rawURL); err != nil {
+			validationErrors = append(validationErrors,
+				fmt.Errorf("%s: %w", setting.environmentKey, err))
+			continue
+		}
+		*setting.target = rawURL
 	}
 
 	durationSettings := []durationSetting{
@@ -90,9 +132,13 @@ func Load(lookupEnvironment LookupEnvFunc) (Config, error) {
 			defaultValue:   DefaultShutdownTimeout,
 			target:         &loadedConfig.ShutdownTimeout,
 		},
+		{
+			environmentKey: EnvUpstreamTimeout,
+			defaultValue:   DefaultUpstreamTimeout,
+			target:         &loadedConfig.UpstreamTimeout,
+		},
 	}
 
-	var validationErrors []error
 	for _, setting := range durationSettings {
 		parsedDuration, err := positiveDurationOrDefault(
 			lookupEnvironment, setting.environmentKey, setting.defaultValue)
@@ -101,6 +147,12 @@ func Load(lookupEnvironment LookupEnvFunc) (Config, error) {
 			continue
 		}
 		*setting.target = parsedDuration
+	}
+
+	if len(validationErrors) == 0 && loadedConfig.UpstreamTimeout >= loadedConfig.HTTPWriteTimeout {
+		validationErrors = append(validationErrors, fmt.Errorf(
+			"%s (%s) must be shorter than %s (%s)", EnvUpstreamTimeout,
+			loadedConfig.UpstreamTimeout, EnvHTTPWriteTimeout, loadedConfig.HTTPWriteTimeout))
 	}
 
 	if len(validationErrors) > 0 {
@@ -136,4 +188,19 @@ func positiveDurationOrDefault(
 		return 0, fmt.Errorf("%s: must be positive, got %s", key, parsedDuration)
 	}
 	return parsedDuration, nil
+}
+
+// validateHTTPURL accepts only absolute http or https URLs with a host.
+func validateHTTPURL(rawURL string) error {
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
+		return fmt.Errorf("scheme must be http or https, got %q", parsedURL.Scheme)
+	}
+	if parsedURL.Host == "" {
+		return errors.New("host must not be empty")
+	}
+	return nil
 }
