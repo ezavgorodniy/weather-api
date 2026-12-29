@@ -6,7 +6,7 @@ Project rules for AI-assisted work in this repository. These are binding for eve
 
 A take-home assessment: a production-ready Go HTTP service that looks up current weather from a
 third-party API ([Open-Meteo](https://open-meteo.com/), no API key) and demonstrates observability,
-failure handling, and operational practice. The assignment text is in `README.md`.
+failure handling, and operational practice. The assignment text is in `docs/assignment.md`.
 
 ## Rules
 
