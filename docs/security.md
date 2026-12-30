@@ -34,6 +34,7 @@ The code is checked in these ways:
 | Memory exhaustion through telemetry | Headers capped at 16 KiB, span attributes at 256 bytes, logged paths at 256 bytes; metric labels are fixed sets or route patterns | `internal/app/server.go`, `internal/observability` |
 | Slow clients | Read-header, read, write, and idle timeouts on the server | `internal/app/server.go` |
 | Internal details in responses | Fixed error messages; `/health` returns statuses only; stack traces are logged, not returned | `internal/httpapi` |
+| A panic corrupting a response | Before the response starts, the client gets a JSON 500; after it starts, the connection is aborted rather than a partial body completed | `internal/httpapi/recover.go` |
 | Data sent to third parties | No trace context or baggage sent to Open-Meteo; no referrer sent from the documentation page | `internal/observability/telemetry.go`, `internal/httpapi/headers.go` |
 | Browser attacks on the documentation page | `html/template` escaping, a CSP that forbids inline scripts, pinned assets with Subresource Integrity, `nosniff`, `frame-ancestors 'none'` | `internal/httpapi/docs.go`, `internal/httpapi/headers.go` |
 | Container compromise | Static binary on distroless, non-root user, base images pinned by digest, allowlisted build context | `Dockerfile`, `.dockerignore` |
@@ -49,7 +50,6 @@ These risks are known and not yet fixed:
 | `/metrics` and `/health` are on the public listener, exposing the Go version, upstream hosts, and dependency state | A separate admin port needs its own configuration and probes | [README TODO](../README.md#todo) |
 | The documentation page depends on jsDelivr | Accepted for the demonstration | [ADR 0006](adr/0006-swagger-ui-from-cdn.md) |
 | No container image scan or SBOM | Not yet added to CI | [README TODO](../README.md#todo) |
-| A handler that panics after writing headers produces a corrupted response | Recovery can only replace a response that has not started | `internal/httpapi/recover.go` |
 
 ## Rules for the database phase
 

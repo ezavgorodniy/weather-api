@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -59,4 +60,36 @@ func TestRecoverRepanicsAbortHandler(t *testing.T) {
 		}
 	}()
 	serve(handler, http.MethodGet, "/")
+}
+
+func TestRecoverAbortsResponseAlreadyStarted(t *testing.T) {
+	logOutput := &bytes.Buffer{}
+	handler := Recover(slog.New(slog.NewJSONHandler(logOutput, nil)))(http.HandlerFunc(
+		func(responseWriter http.ResponseWriter, _ *http.Request) {
+			responseWriter.WriteHeader(http.StatusOK)
+			_, _ = responseWriter.Write([]byte(`{"partial":`))
+			panic("boom")
+		}))
+
+	defer func() {
+		recovered := recover()
+		err, isError := recovered.(error)
+		if !isError || !errors.Is(err, http.ErrAbortHandler) {
+			t.Errorf("recovered %v, want the connection aborted with http.ErrAbortHandler",
+				recovered)
+		}
+		if !strings.Contains(logOutput.String(), `"response_started":true`) {
+			t.Errorf("log = %q, want the panic logged as after the response started",
+				logOutput.String())
+		}
+	}()
+	serve(handler, http.MethodGet, "/")
+}
+
+func TestRecoverTrackerUnwraps(t *testing.T) {
+	underlying := httptest.NewRecorder()
+	tracker := &responseStartTracker{ResponseWriter: underlying}
+	if tracker.Unwrap() != underlying {
+		t.Error("Unwrap() did not return the wrapped writer")
+	}
 }
