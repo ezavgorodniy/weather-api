@@ -274,12 +274,15 @@ func TestTransientUpstreamFailureIsRetried(t *testing.T) {
 	}
 }
 
-func TestSpecificationAndDocumentationAreServed(t *testing.T) {
+func TestSpecificationIsServed(t *testing.T) {
 	statusCode, body := send(t, http.MethodGet, "/openapi.yaml")
 	if statusCode != http.StatusOK || !strings.Contains(string(body), "openapi: 3.0.3") {
 		t.Errorf("GET /openapi.yaml = %d, want the OpenAPI document", statusCode)
 	}
-	statusCode, body = send(t, http.MethodGet, "/docs")
+}
+
+func TestDocumentationIsServed(t *testing.T) {
+	statusCode, body := send(t, http.MethodGet, "/docs")
 	if statusCode != http.StatusOK || !strings.Contains(string(body), "swagger-ui") {
 		t.Errorf("GET /docs = %d, want the Swagger UI page", statusCode)
 	}
