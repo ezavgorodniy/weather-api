@@ -9,8 +9,9 @@ info:
     1 to 128 letters, digits, `-`, `_`, or `.`, otherwise the request's trace ID. Quote it when
     reporting a problem.
 
-    Prometheus metrics are served at `GET /metrics` in the Prometheus text format, outside this
-    specification.
+    This document is served at `GET /swagger/v1/openapi.yaml` and rendered by Swagger UI at
+    `GET /swagger/`. Prometheus metrics are served at `GET /metrics` in the Prometheus text
+    format, outside this specification.
 servers:
   - url: http://localhost:8080
     description: Local development

@@ -14,14 +14,22 @@ import (
 	"github.com/ezavgorodniy/weather-api/internal/weather"
 )
 
+// Paths of the API documentation. They follow the Swagger convention shared by Swashbuckle
+// and swaggo: the UI under /swagger/ and the document under a versioned path beside it.
+const (
+	pathDocumentation = "/swagger/"
+	pathSpecification = "/swagger/v1/openapi.yaml"
+)
+
 // Routes outside the OpenAPI specification. The specified routes, such as
 // "GET /weather/{location}", are registered by the generated code.
 const (
-	pathSpecification = "/openapi.yaml"
-
-	RouteMetrics       = "GET /metrics"
-	RouteSpecification = "GET " + pathSpecification
-	RouteDocumentation = "GET /docs"
+	RouteMetrics            = "GET /metrics"
+	RouteSpecification      = "GET " + pathSpecification
+	RouteDocumentation      = "GET " + pathDocumentation + "{$}"
+	RouteDocumentationIndex = "GET " + pathDocumentation + "index.html"
+	// RouteDocumentationBare redirects /swagger to /swagger/, the address people type.
+	RouteDocumentationBare = "GET /swagger"
 )
 
 // WeatherLooker is what the weather handler needs from the domain layer. weather.Service
@@ -87,10 +95,11 @@ func NewRouter(dependencies Dependencies) *http.ServeMux {
 
 	router.Handle(RouteMetrics, dependencies.MetricsHandler)
 	router.HandleFunc(RouteSpecification, serveSpecification)
-	router.Handle(RouteDocumentation, &documentationHandler{
-		template: swaggerUITemplate,
-		page:     documentationPage(),
-	})
+	documentation := &documentationHandler{template: swaggerUITemplate, page: documentationPage()}
+	router.Handle(RouteDocumentation, documentation)
+	router.Handle(RouteDocumentationIndex, documentation)
+	router.Handle(RouteDocumentationBare,
+		http.RedirectHandler(pathDocumentation, http.StatusMovedPermanently))
 	return router
 }
 

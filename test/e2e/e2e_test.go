@@ -275,16 +275,17 @@ func TestTransientUpstreamFailureIsRetried(t *testing.T) {
 }
 
 func TestSpecificationIsServed(t *testing.T) {
-	statusCode, body := send(t, http.MethodGet, "/openapi.yaml")
+	statusCode, body := send(t, http.MethodGet, "/swagger/v1/openapi.yaml")
 	if statusCode != http.StatusOK || !strings.Contains(string(body), "openapi: 3.0.3") {
-		t.Errorf("GET /openapi.yaml = %d, want the OpenAPI document", statusCode)
+		t.Errorf("GET /swagger/v1/openapi.yaml = %d, want the OpenAPI document", statusCode)
 	}
 }
 
 func TestDocumentationIsServed(t *testing.T) {
-	statusCode, body := send(t, http.MethodGet, "/docs")
+	// The client follows the /swagger redirect, as a browser would.
+	statusCode, body := send(t, http.MethodGet, "/swagger")
 	if statusCode != http.StatusOK || !strings.Contains(string(body), "swagger-ui") {
-		t.Errorf("GET /docs = %d, want the Swagger UI page", statusCode)
+		t.Errorf("GET /swagger = %d, want the Swagger UI page", statusCode)
 	}
 }
 

@@ -378,29 +378,48 @@ func TestMetricsDelegatesToMetricsHandler(t *testing.T) {
 	}
 }
 
-func TestSpecificationAndDocumentation(t *testing.T) {
-	router := testRouter(&fakeWeatherLooker{})
-
-	specification := serve(router, http.MethodGet, "/openapi.yaml")
+func TestSpecificationIsServed(t *testing.T) {
+	specification := serve(testRouter(&fakeWeatherLooker{}), http.MethodGet,
+		"/swagger/v1/openapi.yaml")
 	if specification.Code != http.StatusOK ||
 		specification.Header().Get("Content-Type") != "application/yaml" ||
 		specification.Body.String() != api.Specification() {
-		t.Errorf("GET /openapi.yaml = %d %q, want the embedded specification",
+		t.Errorf("GET /swagger/v1/openapi.yaml = %d %q, want the embedded specification",
 			specification.Code, specification.Header().Get("Content-Type"))
 	}
+}
 
-	documentation := serve(router, http.MethodGet, "/docs")
-	// Attribute values are entity-encoded, so compare against what a browser decodes.
-	body := html.UnescapeString(documentation.Body.String())
-	page := documentationPage()
-	if documentation.Code != http.StatusOK ||
-		documentation.Header().Get("Content-Type") != "text/html; charset=utf-8" ||
-		!strings.Contains(body, `url: "/openapi.yaml"`) ||
-		!strings.Contains(body, page.AssetBaseURL+"/swagger-ui-bundle.js") ||
-		!strings.Contains(body, `integrity="`+page.ScriptIntegrity+`"`) ||
-		!strings.Contains(body, `integrity="`+page.StylesheetIntegrity+`"`) {
-		t.Errorf("GET /docs = %d, want a Swagger UI page with pinned, hashed assets",
-			documentation.Code)
+func TestDocumentationIsServed(t *testing.T) {
+	for _, target := range []string{"/swagger/", "/swagger/index.html"} {
+		documentation := serve(testRouter(&fakeWeatherLooker{}), http.MethodGet, target)
+		// Attribute values are entity-encoded, so compare against what a browser decodes.
+		body := html.UnescapeString(documentation.Body.String())
+		page := documentationPage()
+		if documentation.Code != http.StatusOK ||
+			documentation.Header().Get("Content-Type") != "text/html; charset=utf-8" ||
+			!strings.Contains(body, `url: "/swagger/v1/openapi.yaml"`) ||
+			!strings.Contains(body, page.AssetBaseURL+"/swagger-ui-bundle.js") ||
+			!strings.Contains(body, `integrity="`+page.ScriptIntegrity+`"`) ||
+			!strings.Contains(body, `integrity="`+page.StylesheetIntegrity+`"`) {
+			t.Errorf("GET %s = %d, want a Swagger UI page with pinned, hashed assets",
+				target, documentation.Code)
+		}
+	}
+}
+
+func TestDocumentationRedirectsBarePath(t *testing.T) {
+	responseRecorder := serve(testRouter(&fakeWeatherLooker{}), http.MethodGet, "/swagger")
+	if responseRecorder.Code != http.StatusMovedPermanently ||
+		responseRecorder.Header().Get("Location") != "/swagger/" {
+		t.Errorf("GET /swagger = %d to %q, want 301 to /swagger/",
+			responseRecorder.Code, responseRecorder.Header().Get("Location"))
+	}
+}
+
+func TestDocumentationSubtreeHasNoOtherPages(t *testing.T) {
+	responseRecorder := serve(testRouter(&fakeWeatherLooker{}), http.MethodGet, "/swagger/other")
+	if responseRecorder.Code != http.StatusNotFound {
+		t.Errorf("GET /swagger/other = %d, want 404", responseRecorder.Code)
 	}
 }
 
@@ -410,7 +429,7 @@ func TestDocumentationPageIsEscaped(t *testing.T) {
 	page.SpecificationURL = `"); alert("url`
 	handler := &documentationHandler{template: swaggerUITemplate, page: page}
 
-	body := serve(handler, http.MethodGet, "/docs").Body.String()
+	body := serve(handler, http.MethodGet, "/swagger/").Body.String()
 	if strings.Contains(body, `<script>alert("title")`) || strings.Contains(body, `"); alert("url`) {
 		t.Errorf("page = %s, want both values escaped for their context", body)
 	}
@@ -420,7 +439,7 @@ func TestDocumentationTemplateFailureIsInternalError(t *testing.T) {
 	brokenTemplate := template.Must(template.New("broken").Parse("{{.NoSuchField}}"))
 	handler := &documentationHandler{template: brokenTemplate, page: documentationPage()}
 
-	responseRecorder := serve(handler, http.MethodGet, "/docs")
+	responseRecorder := serve(handler, http.MethodGet, "/swagger/")
 	var errorResponse openapi.ErrorResponse
 	decodeBody(t, responseRecorder, &errorResponse)
 	if responseRecorder.Code != http.StatusInternalServerError ||
