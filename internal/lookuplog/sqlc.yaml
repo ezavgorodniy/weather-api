@@ -1,0 +1,11 @@
+# Generates internal/lookuplog/sqlcdb from the migrations and queries. Run `make generate`.
+version: "2"
+sql:
+  - engine: mysql
+    schema: migrations
+    queries: queries
+    gen:
+      go:
+        package: sqlcdb
+        out: sqlcdb
+        emit_interface: true

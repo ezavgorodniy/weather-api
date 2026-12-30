@@ -177,3 +177,17 @@ Date: 2026-12-30
 
 > Add Redis or other external cache solution to TODO list in README file and let's move on MySQL implementation
 > For MySQL in implementation use docker images locally, for testing, ensure the solution is covered with automated tests as well (both e2e and unit tests), before jumping into implementation review which 3rd party libraries is most efficient to connect to MySQL to ensure we're not reinventing the wheel.
+
+Clarifications:
+
+| Question | Answer |
+|---|---|
+| Which query layer should the MySQL code use? | sqlc (Recommended): SQL is the source of truth, and type-safe Go is generated with bound parameters and checked against the schema. |
+| Which migration tool should manage the schema? | golang-migrate. |
+| Which MySQL version should the Docker image, CI, and integration tests use? | MySQL 8.4 LTS (Recommended), pinned by digest. |
+
+## Prompt 9: resume after a lost connection
+
+Date: 2026-12-30
+
+> Connectivity is recovered, go ahead with my latest answers

@@ -19,25 +19,33 @@ DOCKER_HARDENING := --read-only --cap-drop=ALL --security-opt=no-new-privileges
 docker-run: docker-build ## Run the container image on :8080, hardened
 	docker run --rm $(DOCKER_HARDENING) -p 8080:8080 $(IMAGE)
 
-generate: ## Regenerate the HTTP server from api/openapi.yaml
+generate: ## Regenerate the HTTP server and the SQL queries from their sources
 	go generate ./...
 
-GENERATED := internal/httpapi/openapi/openapi.gen.go
+GENERATED_DIRECTORIES := internal/httpapi/openapi internal/lookuplog/sqlcdb
 
-# Compares against the working tree, not the last commit, so a regenerated but uncommitted
-# file passes. When it fails, the file has been regenerated: review and commit it.
-generate-check: ## Fail if generated code is out of date with the specification
-	@before="$$(mktemp)"; cp $(GENERATED) "$$before"; \
-	go generate ./... && cmp -s "$$before" $(GENERATED); status=$$?; rm -f "$$before"; \
-	if [ $$status -ne 0 ]; then \
-		echo "$(GENERATED) was stale and has been regenerated: review and commit it"; exit 1; \
+# Compares against the working tree, not the last commit, so regenerated but uncommitted
+# files pass. When it fails, the files have been regenerated: review and commit them.
+generate-check: ## Fail if generated code is out of date with its sources
+	@before="$$(mktemp -d)"; \
+	for directory in $(GENERATED_DIRECTORIES); do \
+		mkdir -p "$$before/$$directory" && cp -R "$$directory/." "$$before/$$directory"; \
+	done; \
+	go generate ./... || exit 1; \
+	stale=""; \
+	for directory in $(GENERATED_DIRECTORIES); do \
+		diff -rq "$$before/$$directory" "$$directory" >/dev/null || stale="$$stale $$directory"; \
+	done; \
+	rm -rf "$$before"; \
+	if [ -n "$$stale" ]; then \
+		echo "regenerated stale code in:$$stale; review and commit it"; exit 1; \
 	fi
 
 fmt: ## Format all Go code
 	gofmt -w .
 
 fmt-check: ## Fail if any Go file is not gofmt-formatted
-	@unformatted="$$(gofmt -l $$(git ls-files '*.go' | grep -v '\.gen\.go$$'))"; \
+	@unformatted="$$(gofmt -l $$(git ls-files '*.go' | grep -v '\.gen\.go$$' | grep -v '/sqlcdb/'))"; \
 	if [ -n "$$unformatted" ]; then echo "not gofmt-formatted:"; echo "$$unformatted"; exit 1; fi
 
 vet: ## Run go vet, including the e2e-tagged files

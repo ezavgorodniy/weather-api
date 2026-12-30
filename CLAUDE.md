@@ -26,9 +26,9 @@ failure handling, and operational practice. The assignment text is in `docs/assi
 7. **100% unit-test coverage and SOLID.** `scripts/coverage.sh` fails below 100.0% for
    `./internal/...` and `./api/...`. Keep interfaces small and defined by the consumer, inject
    dependencies through constructors, and use no package-level mutable state (logger, metrics
-   registry, HTTP client are all injected). Two exclusions: `cmd/weather-api/main.go`, a shim
-   that calls `app.Run` and `os.Exit`, and `internal/httpapi/openapi`, which oapi-codegen
-   generates.
+   registry, HTTP client are all injected). Three exclusions: `cmd/weather-api/main.go`, a shim
+   that calls `app.Run` and `os.Exit`, and the generated `internal/httpapi/openapi`
+   (oapi-codegen) and `internal/lookuplog/sqlcdb` (sqlc).
 8. **No extra features yet.** Throttling and rate limiting stay out of the service: they
    belong at the edge, in the gateway, ingress, or WAF, so the service stays focused on
    fetching weather. Add other features only when the user asks for them.
@@ -78,7 +78,8 @@ Without the plugin, follow [Effective Go](https://go.dev/doc/effective_go) and
 
 - `make check`: generated-code check, gofmt check, `go vet`, golangci-lint, unit tests with the
   100% coverage gate, build.
-- `make generate`: regenerate `internal/httpapi/openapi` from `api/openapi.yaml`.
+- `make generate`: regenerate `internal/httpapi/openapi` from `api/openapi.yaml`, and
+  `internal/lookuplog/sqlcdb` from the migrations and queries in `internal/lookuplog`.
 - `scripts/vendor-swagger-ui.sh VERSION`: replace the vendored Swagger UI; then update
   `swaggerUIVersion` and the hashes in `internal/httpapi/docs.go`.
 - `make run`: run locally on `:8080`.
