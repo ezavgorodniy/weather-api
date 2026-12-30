@@ -5,7 +5,7 @@ audience: [reviewers, operators, developers]
 
 # ADR 0004: Health includes Open-Meteo; liveness stays process-only
 
-Status: accepted. Supersedes the health paragraph of [ADR 0002](0002-instrumentation.md).
+Status: accepted. Supersedes the health paragraph of [ADR 0002](0002-instrumentation.md). The `/health` response is refined by [ADR 0007](0007-untrusted-input-and-third-parties.md).
 
 ## Context
 

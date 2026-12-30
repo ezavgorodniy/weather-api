@@ -79,12 +79,14 @@ Settings are environment variables:
 - [API reference](api/openapi.yaml): the OpenAPI specification. With the service running, browse
   it at <http://localhost:8080/swagger/>; the document itself is at `/swagger/v1/openapi.yaml`.
 - [Observability reference](docs/observability.md): metrics, logs, traces, and health endpoints.
+- [Security reference](docs/security.md): controls, open risks, and rules for the database phase.
 - [ADR 0001: weather provider](docs/adr/0001-weather-provider.md): why Open-Meteo.
 - [ADR 0002: instrumentation](docs/adr/0002-instrumentation.md): why OpenTelemetry with a Prometheus exporter.
 - [ADR 0003: upstream retries](docs/adr/0003-upstream-retries.md): which failures are retried, and how often.
 - [ADR 0004: health checks](docs/adr/0004-health-checks.md): what `/livez`, `/health`, and `/ready` each check.
 - [ADR 0005: OpenAPI spec-first](docs/adr/0005-openapi-spec-first.md): why the server is generated from the spec.
 - [ADR 0006: Swagger UI from a CDN](docs/adr/0006-swagger-ui-from-cdn.md): the `/swagger` paths, and the CDN dependency accepted for the demonstration.
+- [ADR 0007: untrusted input](docs/adr/0007-untrusted-input-and-third-parties.md): validation, limits, and what is shared with third parties.
 - [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.
 

@@ -5,7 +5,7 @@ audience: [reviewers, developers]
 
 # ADR 0002: Instrument with OpenTelemetry, expose metrics for Prometheus
 
-Status: accepted. The health paragraph is superseded by [ADR 0004](0004-health-checks.md).
+Status: accepted. The health paragraph is superseded by [ADR 0004](0004-health-checks.md), and trace propagation to Open-Meteo by [ADR 0007](0007-untrusted-input-and-third-parties.md).
 
 ## Context
 

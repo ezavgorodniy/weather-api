@@ -43,6 +43,11 @@ failure handling, and operational practice. The assignment text is in `docs/assi
     image (`E2E_TARGET=docker`). It validates responses against `api/openapi.yaml`. CI runs
     the same script.
 
+13. **Untrusted input.** Request data and upstream responses are untrusted. Validate at the
+    edge, bound anything a request can put into logs or telemetry, and never return internal
+    error text. Database access uses bound parameters only; follow the rules in
+    `docs/security.md` before adding any storage.
+
 ## Skills setup (local only)
 
 The `tm` plugin comes from an internal marketplace and is enabled in
