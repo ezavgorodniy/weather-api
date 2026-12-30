@@ -218,3 +218,15 @@ Date: 2026-12-30
 > ```
 >
 > Also for simplicity I'd prefer to have some make command to start local database or simply have one make command which is starting locally database with some simple password to be able to run the solution locally
+
+## Prompt 13: log whether a database is in use
+
+Date: 2026-12-30
+
+> On application startup must be a log message identifying whether the application is running with database or not. And it should be warning level log if without proper database connection
+
+Clarifications:
+
+| Question | Answer |
+|---|---|
+| If `MYSQL_DSN` is set but MySQL cannot be reached at startup, what should happen? | Keep fail-fast (Recommended): `warn` when `MYSQL_DSN` is unset, `info` with the database address and name when connected, and an `error` log before exiting when the database is unusable. |

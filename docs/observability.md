@@ -91,6 +91,9 @@ response header.
 | `response failed` | `error` | `error`: why a response could not be produced |
 | `request rejected` | `info` | `error`: why the request parameters could not be decoded |
 | `listening`, `stopped` | `info` | `address` |
+| `running with database; lookups are recorded` | `info` | `database_address`, `database_name`, `migrated`; never the DSN, which holds a password |
+| `running without database; lookups are not recorded` | `warn` | `reason`: `MYSQL_DSN is unset` |
+| `database unavailable; not starting` | `error` | `database_address`, `database_name`, `error`; the service then exits with status 1 |
 
 net/http's own errors, such as malformed connections, are logged at `warn` with the message
 net/http gives them. Requests to `/livez`, `/health`, `/ready`, and `/metrics` are not logged. Upstream query

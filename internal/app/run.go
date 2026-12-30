@@ -341,12 +341,27 @@ func newHandler(ctx context.Context, parts handlerParts) (http.Handler, func(), 
 // weather lookup responses, when MYSQL_DSN is set. It returns the middleware that feeds the
 // queue and a function that drains it and closes the database; with logging off, the
 // middleware is nil and stopping does nothing.
+//
+// It logs whether the service runs with a database: a warning without one, because lookups
+// then go unrecorded, and an error before failing startup when the database is unusable.
 func startLookupLog(
 	ctx context.Context, parts handlerParts, instruments *observability.Instruments,
 ) (middleware func(http.Handler) http.Handler, stop func(), err error) {
 	serviceConfig := parts.serviceConfig
 	if serviceConfig.MySQL == nil {
+		parts.logger.WarnContext(ctx, "running without database; lookups are not recorded",
+			slog.String("reason", config.EnvMySQLDSN+" is unset"))
 		return nil, func() {}, nil
+	}
+	// Only the address and database name: the DSN holds a password.
+	databaseAttributes := []any{
+		slog.String("database_address", serviceConfig.MySQL.Addr),
+		slog.String("database_name", serviceConfig.MySQL.DBName),
+	}
+	failStartup := func(err error) error {
+		parts.logger.ErrorContext(ctx, "database unavailable; not starting",
+			append(databaseAttributes, slog.String("error", err.Error()))...)
+		return fmt.Errorf("lookup log: %w", err)
 	}
 
 	database, closeDatabase, err := parts.openLookupLog(ctx, lookuplog.OpenOptions{
@@ -356,14 +371,16 @@ func startLookupLog(
 		MeterProvider:      parts.telemetry.MeterProvider(),
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("lookup log: %w", err)
+		return nil, nil, failStartup(err)
 	}
 	if serviceConfig.MySQLMigrate {
 		if err := parts.migrateLookupLog(ctx, database, lookuplog.MigrationFiles); err != nil {
 			_ = closeDatabase()
-			return nil, nil, fmt.Errorf("lookup log: %w", err)
+			return nil, nil, failStartup(err)
 		}
 	}
+	parts.logger.InfoContext(ctx, "running with database; lookups are recorded",
+		append(databaseAttributes, slog.Bool("migrated", serviceConfig.MySQLMigrate))...)
 
 	queue := lookuplog.NewQueue(lookuplog.NewMySQLStore(lookuplog.NewQueries(database)),
 		serviceConfig.LookupLogQueueSize, serviceConfig.LookupLogWriteTimeout,

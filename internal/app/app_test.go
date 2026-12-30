@@ -832,6 +832,14 @@ func TestRunLogsWeatherResponsesToMySQL(t *testing.T) {
 	if !migrated {
 		t.Error("migrations were not applied at startup")
 	}
+	assertLogRecord(t, service.output.String(), "running with database; lookups are recorded",
+		map[string]any{
+			"level": "INFO", "database_address": "127.0.0.1:1", "database_name": "weather",
+			"migrated": true,
+		})
+	if strings.Contains(service.output.String(), "weather:weather@") {
+		t.Error("the log contains the DSN, which holds the password")
+	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("database expectations: %v", err)
 	}
@@ -873,13 +881,16 @@ func TestRunReportsLookupLogStartupFailures(t *testing.T) {
 	}
 	for name, testCase := range testCases {
 		t.Run(name, func(t *testing.T) {
+			logOutput := &synchronizedBuffer{}
 			err := run(context.Background(), fakeEnvironment(map[string]string{
 				config.EnvHTTPAddress: "127.0.0.1:0",
 				config.EnvMySQLDSN:    testMySQLDSN,
-			}), &synchronizedBuffer{}, testCase.dependencies)
+			}), logOutput, testCase.dependencies)
 			if err == nil || !strings.Contains(err.Error(), testCase.wantErrorContain) {
 				t.Errorf("run() error = %v, want it to contain %q", err, testCase.wantErrorContain)
 			}
+			assertLogRecord(t, logOutput.String(), "database unavailable; not starting",
+				map[string]any{"level": "ERROR", "database_address": "127.0.0.1:1"})
 		})
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -939,4 +950,33 @@ func TestLookupLogShutdownReportsLostEntriesAndCloseFailures(t *testing.T) {
 			t.Errorf("log = %q, want %q", logOutput.String(), want)
 		}
 	}
+}
+
+func TestRunWarnsWhenRunningWithoutDatabase(t *testing.T) {
+	service := startService(t, map[string]string{}, testDependencies(nil))
+	if err := service.stop(t); err != nil {
+		t.Errorf("run() error = %v", err)
+	}
+	assertLogRecord(t, service.output.String(),
+		"running without database; lookups are not recorded",
+		map[string]any{"level": "WARN", "reason": "MYSQL_DSN is unset"})
+}
+
+// assertLogRecord fails unless logOutput has a JSON record with message whose fields include
+// every one in want.
+func assertLogRecord(t *testing.T, logOutput, message string, want map[string]any) {
+	t.Helper()
+	for line := range strings.SplitSeq(logOutput, "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil || record["msg"] != message {
+			continue
+		}
+		for key, wantValue := range want {
+			if record[key] != wantValue {
+				t.Errorf("log record %q has %s = %v, want %v", message, key, record[key], wantValue)
+			}
+		}
+		return
+	}
+	t.Errorf("no log record %q in:\n%s", message, logOutput)
 }

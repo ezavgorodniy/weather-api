@@ -42,8 +42,10 @@ How it works:
   normalized, with MySQL's own spacing and key order.
 - Migrations run on one connection borrowed from the pool. golang-migrate otherwise holds a
   pool connection indefinitely, and closing a migrator built from the whole pool closes it.
-- At startup the service connects and migrates, and fails if it cannot. At shutdown, after the
-  servers stop, the queue drains and the pool closes, within `SHUTDOWN_TIMEOUT`.
+- At startup the service connects and migrates, and fails if it cannot. It logs which way it
+  runs: `info` with a database, `warn` without one, and `error` before exiting when the
+  database is unusable. At shutdown, after the servers stop, the queue drains and the pool
+  closes, within `SHUTDOWN_TIMEOUT`.
 - A database outage while running does not affect lookups or readiness: writes fail, and are
   counted and logged.
 
