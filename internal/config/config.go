@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/caarlos0/env/v11"
+	"github.com/go-sql-driver/mysql"
 )
 
 // Environment variable names read by Load. Each must match an `env` tag on Config; a test
@@ -51,6 +52,13 @@ const (
 	EnvCacheGeocodingTTL = "CACHE_GEOCODING_TTL"
 	EnvCacheNotFoundTTL  = "CACHE_NOT_FOUND_TTL"
 	EnvCacheForecastTTL  = "CACHE_FORECAST_TTL"
+
+	// EnvMySQLDSN holds a password, so its value is never logged or echoed in errors.
+	EnvMySQLDSN                = "MYSQL_DSN"
+	EnvMySQLMaxOpenConnections = "MYSQL_MAX_OPEN_CONNECTIONS"
+	EnvMySQLMigrate            = "MYSQL_MIGRATE"
+	EnvLookupLogQueueSize      = "LOOKUP_LOG_QUEUE_SIZE"
+	EnvLookupLogWriteTimeout   = "LOOKUP_LOG_WRITE_TIMEOUT"
 )
 
 // Limits on configuration values.
@@ -61,6 +69,10 @@ const (
 	maxHealthCheckThreshold = 10
 	// maxCacheEntries caps the cache, which is held in memory.
 	maxCacheEntries = 1_000_000
+	// maxMySQLConnections caps the pool, so the service cannot exhaust the server's limit.
+	maxMySQLConnections = 100
+	// maxLookupLogQueueSize caps the entries held while the database is slow or down.
+	maxLookupLogQueueSize = 100_000
 	// upstreamCallsPerLookup is how many upstream calls one lookup makes in sequence
 	// (geocoding, then forecast), so their combined budget must fit in the write timeout.
 	upstreamCallsPerLookup = 2
@@ -139,6 +151,21 @@ type Config struct {
 	// CacheForecastTTL is how long current conditions are cached. Open-Meteo updates them
 	// every 15 minutes, so a shorter time to live serves data no more than one update old.
 	CacheForecastTTL time.Duration `env:"CACHE_FORECAST_TTL" envDefault:"10m"`
+	// MySQLDSN, when set, turns on logging every weather lookup response to MySQL, such as
+	// weather:secret@tcp(localhost:13306)/weather. It must name a database.
+	MySQLDSN string `env:"MYSQL_DSN"`
+	// MySQL is MySQLDSN parsed, or nil when lookup logging is off.
+	MySQL *mysql.Config `env:"-"`
+	// MySQLMaxOpenConnections caps the connection pool.
+	MySQLMaxOpenConnections int `env:"MYSQL_MAX_OPEN_CONNECTIONS" envDefault:"10"`
+	// MySQLMigrate applies schema migrations at startup. Turn it off where migrations run as
+	// a separate deployment step.
+	MySQLMigrate bool `env:"MYSQL_MIGRATE" envDefault:"true"`
+	// LookupLogQueueSize is how many responses can wait to be written; beyond it, new ones
+	// are dropped rather than slowing requests.
+	LookupLogQueueSize int `env:"LOOKUP_LOG_QUEUE_SIZE" envDefault:"1000"`
+	// LookupLogWriteTimeout bounds each database write.
+	LookupLogWriteTimeout time.Duration `env:"LOOKUP_LOG_WRITE_TIMEOUT" envDefault:"2s"`
 }
 
 // Load reads the configuration from environment, applying defaults for unset values, and
@@ -155,7 +182,15 @@ func Load(environment Environment) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("invalid configuration: %w", nameVariables(err))
 	}
-	if validationErrors := validate(loadedConfig); len(validationErrors) > 0 {
+	validationErrors := validate(loadedConfig)
+	if loadedConfig.MySQLDSN != "" {
+		mysqlConfig, err := parseMySQLDSN(loadedConfig.MySQLDSN)
+		if err != nil {
+			validationErrors = append(validationErrors, err)
+		}
+		loadedConfig.MySQL = mysqlConfig
+	}
+	if len(validationErrors) > 0 {
 		return Config{}, fmt.Errorf("invalid configuration: %w", errors.Join(validationErrors...))
 	}
 	return loadedConfig, nil
@@ -205,6 +240,7 @@ func validate(loadedConfig Config) []error {
 		{environmentKey: EnvCacheGeocodingTTL, value: loadedConfig.CacheGeocodingTTL},
 		{environmentKey: EnvCacheNotFoundTTL, value: loadedConfig.CacheNotFoundTTL},
 		{environmentKey: EnvCacheForecastTTL, value: loadedConfig.CacheForecastTTL},
+		{environmentKey: EnvLookupLogWriteTimeout, value: loadedConfig.LookupLogWriteTimeout},
 	}
 	for _, setting := range positiveDurations {
 		// Every timeout in this service must actually bound something.
@@ -233,6 +269,16 @@ func validate(loadedConfig Config) []error {
 			environmentKey: EnvCacheMaxEntries,
 			value:          loadedConfig.CacheMaxEntries,
 			maximum:        maxCacheEntries,
+		},
+		{
+			environmentKey: EnvMySQLMaxOpenConnections,
+			value:          loadedConfig.MySQLMaxOpenConnections,
+			maximum:        maxMySQLConnections,
+		},
+		{
+			environmentKey: EnvLookupLogQueueSize,
+			value:          loadedConfig.LookupLogQueueSize,
+			maximum:        maxLookupLogQueueSize,
 		},
 	}
 	for _, setting := range boundedIntegers {
@@ -264,6 +310,18 @@ func validate(loadedConfig Config) []error {
 		validationErrors = append(validationErrors, validateTimeoutOrdering(loadedConfig)...)
 	}
 	return validationErrors
+}
+
+// parseMySQLDSN parses dsn. The error never includes the DSN, which holds a password.
+func parseMySQLDSN(dsn string) (*mysql.Config, error) {
+	mysqlConfig, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("%s: not a valid MySQL DSN", EnvMySQLDSN)
+	}
+	if mysqlConfig.DBName == "" {
+		return nil, fmt.Errorf("%s: must name a database", EnvMySQLDSN)
+	}
+	return mysqlConfig, nil
 }
 
 // sharesFixedAddress reports whether the admin listener would collide with the main one.

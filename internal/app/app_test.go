@@ -3,9 +3,11 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,7 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/eko/gocache/lib/v4/store"
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -25,7 +29,9 @@ import (
 
 	"github.com/ezavgorodniy/weather-api/internal/cache"
 	"github.com/ezavgorodniy/weather-api/internal/config"
+	"github.com/ezavgorodniy/weather-api/internal/health"
 	"github.com/ezavgorodniy/weather-api/internal/httpapi"
+	"github.com/ezavgorodniy/weather-api/internal/lookuplog"
 	"github.com/ezavgorodniy/weather-api/internal/observability"
 )
 
@@ -100,8 +106,10 @@ func testDependencies(exporter sdktrace.SpanExporter) runDependencies {
 		newSpanExporter: func(context.Context, string) (sdktrace.SpanExporter, error) {
 			return exporter, nil
 		},
-		newInstruments: observability.NewInstruments,
-		newCacheStore:  cache.NewMemoryStore,
+		newInstruments:   observability.NewInstruments,
+		newCacheStore:    cache.NewMemoryStore,
+		openLookupLog:    lookuplog.Open,
+		migrateLookupLog: lookuplog.Migrate,
 	}
 }
 
@@ -752,5 +760,183 @@ func TestServeAllStopsEveryListenerWhenOneFails(t *testing.T) {
 		}
 	case <-time.After(testWaitTimeout):
 		t.Fatal("serveAll kept running after a listener failed")
+	}
+}
+
+// testMySQLDSN is a well-formed DSN; the tests replace the connection with sqlmock or point
+// it at a closed port.
+const testMySQLDSN = "weather:weather@tcp(127.0.0.1:1)/weather"
+
+// sqlmockOpener returns a lookupLogOpener that hands out database, a sqlmock connection.
+func sqlmockOpener(database *sql.DB) lookupLogOpener {
+	return func(context.Context, lookuplog.OpenOptions) (*sql.DB, func() error, error) {
+		return database, database.Close, nil
+	}
+}
+
+func newSQLMock(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	database, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	return database, mock
+}
+
+func expectLookupInsert(mock sqlmock.Sqlmock) *sqlmock.ExpectedExec {
+	return mock.ExpectExec("INSERT INTO weather_lookups").WithArgs(
+		sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "London",
+		uint16(http.StatusOK), sqlmock.AnyArg(), sqlmock.AnyArg())
+}
+
+func TestRunLogsWeatherResponsesToMySQL(t *testing.T) {
+	database, mock := newSQLMock(t)
+	expectLookupInsert(mock).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectClose()
+
+	migrated := false
+	dependencies := testDependencies(nil)
+	dependencies.openLookupLog = sqlmockOpener(database)
+	dependencies.migrateLookupLog = func(context.Context, *sql.DB, fs.FS) error {
+		migrated = true
+		return nil
+	}
+	fakeOpenMeteo := newFakeOpenMeteo(t)
+	service := startService(t, map[string]string{
+		config.EnvMySQLDSN:     testMySQLDSN,
+		config.EnvGeocodingURL: fakeOpenMeteo.URL + "/search",
+		config.EnvForecastURL:  fakeOpenMeteo.URL + "/forecast",
+	}, dependencies)
+
+	if statusCode, _ := get(t, service.baseURL+"/weather/London"); statusCode != http.StatusOK {
+		t.Fatalf("GET /weather/London = %d, want 200", statusCode)
+	}
+	// Probes and other routes are not logged.
+	get(t, service.baseURL+"/livez")
+	waitForStatus(t, service.baseURL+"/ready", http.StatusOK)
+	deadline := time.Now().Add(testWaitTimeout)
+	for {
+		_, metrics := get(t, service.baseURL+"/metrics")
+		if strings.Contains(metrics, `weather_lookup_log_entries_total{result="written"} 1`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the lookup was never written; metrics:\n%s", metrics)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := service.stop(t); err != nil {
+		t.Errorf("run() error = %v", err)
+	}
+	if !migrated {
+		t.Error("migrations were not applied at startup")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("database expectations: %v", err)
+	}
+}
+
+func TestRunSkipsMigrationsWhenDisabled(t *testing.T) {
+	database, mock := newSQLMock(t)
+	mock.ExpectClose()
+	dependencies := testDependencies(nil)
+	dependencies.openLookupLog = sqlmockOpener(database)
+	dependencies.migrateLookupLog = func(context.Context, *sql.DB, fs.FS) error {
+		t.Error("migrations ran although MYSQL_MIGRATE=false")
+		return nil
+	}
+	service := startService(t, map[string]string{
+		config.EnvMySQLDSN:     testMySQLDSN,
+		config.EnvMySQLMigrate: "false",
+	}, dependencies)
+	if err := service.stop(t); err != nil {
+		t.Errorf("run() error = %v", err)
+	}
+}
+
+func TestRunReportsLookupLogStartupFailures(t *testing.T) {
+	database, mock := newSQLMock(t)
+	mock.ExpectClose()
+	migrationFailure := testDependencies(nil)
+	migrationFailure.openLookupLog = sqlmockOpener(database)
+	migrationFailure.migrateLookupLog = func(context.Context, *sql.DB, fs.FS) error {
+		return errors.New("migration refused")
+	}
+
+	testCases := map[string]struct {
+		dependencies     runDependencies
+		wantErrorContain string
+	}{
+		"unreachable database": {testDependencies(nil), "lookup log: mysql ping"},
+		"migration":            {migrationFailure, "lookup log: migration refused"},
+	}
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			err := run(context.Background(), fakeEnvironment(map[string]string{
+				config.EnvHTTPAddress: "127.0.0.1:0",
+				config.EnvMySQLDSN:    testMySQLDSN,
+			}), &synchronizedBuffer{}, testCase.dependencies)
+			if err == nil || !strings.Contains(err.Error(), testCase.wantErrorContain) {
+				t.Errorf("run() error = %v, want it to contain %q", err, testCase.wantErrorContain)
+			}
+		})
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("the database was not closed after the failed migration: %v", err)
+	}
+}
+
+func TestLookupLogShutdownReportsLostEntriesAndCloseFailures(t *testing.T) {
+	database, mock := newSQLMock(t)
+	expectLookupInsert(mock).WillDelayFor(time.Second).WillReturnResult(sqlmock.NewResult(1, 1))
+	// sql.DB.Close does not report a connection still in use, so the closer fails directly.
+	openWithFailingClose := func(
+		context.Context, lookuplog.OpenOptions,
+	) (*sql.DB, func() error, error) {
+		return database, func() error { return errors.New("close refused") }, nil
+	}
+
+	registry := prometheus.NewRegistry()
+	telemetry, err := observability.NewTelemetry(observability.TelemetryOptions{Registry: registry})
+	if err != nil {
+		t.Fatalf("NewTelemetry() error = %v", err)
+	}
+	logOutput := &synchronizedBuffer{}
+	logger := observability.NewLogger(logOutput, slog.LevelInfo)
+	instruments, err := observability.NewInstruments(telemetry.Meter(), telemetry.Tracer(),
+		logger, health.NewChecker(nil, health.Options{}))
+	if err != nil {
+		t.Fatalf("NewInstruments() error = %v", err)
+	}
+	mysqlConfig, _ := mysqlDriver.ParseDSN(testMySQLDSN)
+
+	middleware, stop, err := startLookupLog(context.Background(), handlerParts{
+		serviceConfig: config.Config{
+			MySQL: mysqlConfig, LookupLogQueueSize: 1, LookupLogWriteTimeout: 2 * time.Second,
+			ShutdownTimeout: 20 * time.Millisecond,
+		},
+		telemetry:     telemetry,
+		logger:        logger,
+		openLookupLog: openWithFailingClose,
+	}, instruments)
+	if err != nil {
+		t.Fatalf("startLookupLog() error = %v", err)
+	}
+
+	router := http.NewServeMux()
+	router.HandleFunc(httpapi.RouteWeather, func(responseWriter http.ResponseWriter, _ *http.Request) {
+		_, _ = responseWriter.Write([]byte("{}"))
+	})
+	middleware(router).ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodGet, "/weather/London", nil))
+	// Give the queue time to pick the entry up, so it is mid-write at shutdown.
+	time.Sleep(50 * time.Millisecond)
+	stop()
+
+	for _, want := range []string{"lookup log entries lost at shutdown", "close refused"} {
+		if !strings.Contains(logOutput.String(), want) {
+			t.Errorf("log = %q, want %q", logOutput.String(), want)
+		}
 	}
 }

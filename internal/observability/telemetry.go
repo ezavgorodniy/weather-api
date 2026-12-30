@@ -124,6 +124,18 @@ func (telemetry *Telemetry) MetricsHandler() http.Handler {
 	return telemetry.metricsHandler
 }
 
+// MeterProvider returns the provider behind every metric, for libraries that instrument
+// themselves, such as the database driver.
+func (telemetry *Telemetry) MeterProvider() metric.MeterProvider {
+	return telemetry.meterProvider
+}
+
+// TracerProvider returns the provider behind every span, for libraries that instrument
+// themselves.
+func (telemetry *Telemetry) TracerProvider() trace.TracerProvider {
+	return telemetry.tracerProvider
+}
+
 // Meter returns the meter for domain metrics.
 func (telemetry *Telemetry) Meter() metric.Meter {
 	return telemetry.meterProvider.Meter(instrumentationScope)

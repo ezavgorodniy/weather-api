@@ -15,6 +15,13 @@ import (
 	"github.com/ezavgorodniy/weather-api/internal/weather"
 )
 
+// RouteWeather is the weather lookup's pattern, as the generated router registers it from
+// api/openapi.yaml, and LocationPathValue its wildcard. A test checks both against the router.
+const (
+	RouteWeather      = "GET /weather/{location}"
+	LocationPathValue = "location"
+)
+
 // Paths of the API documentation. They follow the Swagger convention shared by Swashbuckle
 // and swaggo: the UI under /swagger/ and the document under a versioned path beside it.
 const (

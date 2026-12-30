@@ -1,0 +1,19 @@
+# Local dependencies. `docker compose up -d mysql` starts the database the service logs
+# lookups to; scripts/e2e.sh uses the same definition. The image is pinned by digest, and the
+# lookuplog integration tests check they use the same one.
+services:
+  mysql:
+    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+    environment:
+      MYSQL_DATABASE: weather
+      MYSQL_USER: weather
+      # Local development only. Production credentials come from a secret store.
+      MYSQL_PASSWORD: weather
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    ports:
+      - "127.0.0.1:13306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "--host=127.0.0.1", "--user=weather", "--password=weather"]
+      interval: 2s
+      timeout: 2s
+      retries: 30

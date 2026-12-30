@@ -429,3 +429,21 @@ func TestRecordCacheLookupCountsHitsAndMisses(t *testing.T) {
 		`weather_cache_lookups_total{cache="geocoding",result="hit"} 2`,
 		`weather_cache_lookups_total{cache="forecast",result="miss"} 1`)
 }
+
+func TestRecordLookupLogCountsResults(t *testing.T) {
+	telemetry := newTestTelemetry(t, nil)
+	instruments := newTestInstruments(t, telemetry, &bytes.Buffer{})
+	instruments.RecordLookupLog(context.Background(), "written")
+	instruments.RecordLookupLog(context.Background(), "dropped")
+
+	assertContains(t, scrape(t, telemetry),
+		`weather_lookup_log_entries_total{result="written"} 1`,
+		`weather_lookup_log_entries_total{result="dropped"} 1`)
+}
+
+func TestTelemetryExposesItsProviders(t *testing.T) {
+	telemetry := newTestTelemetry(t, nil)
+	if telemetry.MeterProvider() == nil || telemetry.TracerProvider() == nil {
+		t.Error("providers are nil")
+	}
+}

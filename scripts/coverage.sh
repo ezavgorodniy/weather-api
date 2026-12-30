@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the unit tests with coverage and fails unless total statement coverage is 100%.
+# Runs the unit and integration tests with coverage and fails unless total statement coverage
+# is 100%.
 #
 # Excluded from the total:
 #   cmd/weather-api                only connects signals and os.Exit to internal/app.Run.
@@ -13,7 +14,10 @@ readonly coverage_profile="${COVERAGE_PROFILE:-coverage.out}"
 readonly required_coverage="100.0%"
 readonly generated_package_pattern="/internal/httpapi/openapi/|/internal/lookuplog/sqlcdb/"
 
-go test -race -covermode=atomic -coverprofile="${coverage_profile}.all" ./internal/... ./api/...
+# The integration tag adds tests against real dependencies, such as a MySQL container
+# started through testcontainers, so they count toward coverage. They need Docker.
+go test -race -tags integration -timeout 5m -covermode=atomic -coverprofile="${coverage_profile}.all" \
+  ./internal/... ./api/...
 grep -vE "${generated_package_pattern}" "${coverage_profile}.all" >"${coverage_profile}"
 rm -f "${coverage_profile}.all"
 

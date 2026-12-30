@@ -30,27 +30,31 @@ func TestLoadAppliesDefaultsWhenEnvironmentIsEmpty(t *testing.T) {
 // defaultConfig is the configuration with nothing set, as documented in the README.
 func defaultConfig() Config {
 	return Config{
-		HTTPAddress:            ":8080",
-		HTTPReadHeaderTimeout:  5 * time.Second,
-		HTTPReadTimeout:        10 * time.Second,
-		HTTPWriteTimeout:       15 * time.Second,
-		HTTPIdleTimeout:        60 * time.Second,
-		ShutdownTimeout:        10 * time.Second,
-		GeocodingURL:           "https://geocoding-api.open-meteo.com/v1/search",
-		ForecastURL:            "https://api.open-meteo.com/v1/forecast",
-		UpstreamTimeout:        5 * time.Second,
-		LogLevel:               slog.LevelInfo,
-		UpstreamAttemptTimeout: 2 * time.Second,
-		UpstreamMaxAttempts:    3,
-		UpstreamRetryBaseDelay: 100 * time.Millisecond,
-		UpstreamRetryMaxDelay:  time.Second,
-		HealthCheckInterval:    60 * time.Second,
-		HealthCheckTimeout:     5 * time.Second,
-		HealthCheckThreshold:   2,
-		CacheMaxEntries:        10000,
-		CacheGeocodingTTL:      24 * time.Hour,
-		CacheNotFoundTTL:       time.Hour,
-		CacheForecastTTL:       10 * time.Minute,
+		HTTPAddress:             ":8080",
+		HTTPReadHeaderTimeout:   5 * time.Second,
+		HTTPReadTimeout:         10 * time.Second,
+		HTTPWriteTimeout:        15 * time.Second,
+		HTTPIdleTimeout:         60 * time.Second,
+		ShutdownTimeout:         10 * time.Second,
+		GeocodingURL:            "https://geocoding-api.open-meteo.com/v1/search",
+		ForecastURL:             "https://api.open-meteo.com/v1/forecast",
+		UpstreamTimeout:         5 * time.Second,
+		LogLevel:                slog.LevelInfo,
+		UpstreamAttemptTimeout:  2 * time.Second,
+		UpstreamMaxAttempts:     3,
+		UpstreamRetryBaseDelay:  100 * time.Millisecond,
+		UpstreamRetryMaxDelay:   time.Second,
+		HealthCheckInterval:     60 * time.Second,
+		HealthCheckTimeout:      5 * time.Second,
+		HealthCheckThreshold:    2,
+		CacheMaxEntries:         10000,
+		CacheGeocodingTTL:       24 * time.Hour,
+		CacheNotFoundTTL:        time.Hour,
+		CacheForecastTTL:        10 * time.Minute,
+		MySQLMaxOpenConnections: 10,
+		MySQLMigrate:            true,
+		LookupLogQueueSize:      1000,
+		LookupLogWriteTimeout:   2 * time.Second,
 	}
 }
 
@@ -69,56 +73,63 @@ func TestLoadTreatsEmptyValuesAsUnset(t *testing.T) {
 
 func TestLoadReadsEveryOverride(t *testing.T) {
 	loadedConfig, err := Load(fakeEnvironment(map[string]string{
-		EnvHTTPAddress:            "127.0.0.1:9090",
-		EnvHTTPReadHeaderTimeout:  "1s",
-		EnvHTTPReadTimeout:        "2s",
-		EnvHTTPWriteTimeout:       "6s",
-		EnvHTTPIdleTimeout:        "4s",
-		EnvShutdownTimeout:        "500ms",
-		EnvGeocodingURL:           "http://127.0.0.1:1/search",
-		EnvForecastURL:            "https://forecast.example.com/v1/forecast",
-		EnvUpstreamTimeout:        "2500ms",
-		EnvOTLPTracesEndpoint:     "http://collector:4318/v1/traces",
-		EnvLogLevel:               "debug",
-		EnvUpstreamAttemptTimeout: "1s",
-		EnvUpstreamMaxAttempts:    "5",
-		EnvUpstreamRetryBaseDelay: "50ms",
-		EnvUpstreamRetryMaxDelay:  "400ms",
-		EnvHealthCheckInterval:    "30s",
-		EnvHealthCheckTimeout:     "3s",
-		EnvHealthCheckThreshold:   "4",
-		EnvCacheMaxEntries:        "500",
-		EnvCacheGeocodingTTL:      "1h",
-		EnvCacheNotFoundTTL:       "5m",
-		EnvCacheForecastTTL:       "2m",
+		EnvHTTPAddress:             "127.0.0.1:9090",
+		EnvHTTPReadHeaderTimeout:   "1s",
+		EnvHTTPReadTimeout:         "2s",
+		EnvHTTPWriteTimeout:        "6s",
+		EnvHTTPIdleTimeout:         "4s",
+		EnvShutdownTimeout:         "500ms",
+		EnvGeocodingURL:            "http://127.0.0.1:1/search",
+		EnvForecastURL:             "https://forecast.example.com/v1/forecast",
+		EnvUpstreamTimeout:         "2500ms",
+		EnvOTLPTracesEndpoint:      "http://collector:4318/v1/traces",
+		EnvLogLevel:                "debug",
+		EnvUpstreamAttemptTimeout:  "1s",
+		EnvUpstreamMaxAttempts:     "5",
+		EnvUpstreamRetryBaseDelay:  "50ms",
+		EnvUpstreamRetryMaxDelay:   "400ms",
+		EnvHealthCheckInterval:     "30s",
+		EnvHealthCheckTimeout:      "3s",
+		EnvHealthCheckThreshold:    "4",
+		EnvCacheMaxEntries:         "500",
+		EnvCacheGeocodingTTL:       "1h",
+		EnvCacheNotFoundTTL:        "5m",
+		EnvCacheForecastTTL:        "2m",
+		EnvMySQLMaxOpenConnections: "5",
+		EnvMySQLMigrate:            "false",
+		EnvLookupLogQueueSize:      "50",
+		EnvLookupLogWriteTimeout:   "500ms",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v, want nil", err)
 	}
 
 	want := Config{
-		HTTPAddress:            "127.0.0.1:9090",
-		HTTPReadHeaderTimeout:  time.Second,
-		HTTPReadTimeout:        2 * time.Second,
-		HTTPWriteTimeout:       6 * time.Second,
-		HTTPIdleTimeout:        4 * time.Second,
-		ShutdownTimeout:        500 * time.Millisecond,
-		GeocodingURL:           "http://127.0.0.1:1/search",
-		ForecastURL:            "https://forecast.example.com/v1/forecast",
-		UpstreamTimeout:        2500 * time.Millisecond,
-		OTLPTracesEndpoint:     "http://collector:4318/v1/traces",
-		LogLevel:               slog.LevelDebug,
-		UpstreamAttemptTimeout: time.Second,
-		UpstreamMaxAttempts:    5,
-		UpstreamRetryBaseDelay: 50 * time.Millisecond,
-		UpstreamRetryMaxDelay:  400 * time.Millisecond,
-		HealthCheckInterval:    30 * time.Second,
-		HealthCheckTimeout:     3 * time.Second,
-		HealthCheckThreshold:   4,
-		CacheMaxEntries:        500,
-		CacheGeocodingTTL:      time.Hour,
-		CacheNotFoundTTL:       5 * time.Minute,
-		CacheForecastTTL:       2 * time.Minute,
+		HTTPAddress:             "127.0.0.1:9090",
+		HTTPReadHeaderTimeout:   time.Second,
+		HTTPReadTimeout:         2 * time.Second,
+		HTTPWriteTimeout:        6 * time.Second,
+		HTTPIdleTimeout:         4 * time.Second,
+		ShutdownTimeout:         500 * time.Millisecond,
+		GeocodingURL:            "http://127.0.0.1:1/search",
+		ForecastURL:             "https://forecast.example.com/v1/forecast",
+		UpstreamTimeout:         2500 * time.Millisecond,
+		OTLPTracesEndpoint:      "http://collector:4318/v1/traces",
+		LogLevel:                slog.LevelDebug,
+		UpstreamAttemptTimeout:  time.Second,
+		UpstreamMaxAttempts:     5,
+		UpstreamRetryBaseDelay:  50 * time.Millisecond,
+		UpstreamRetryMaxDelay:   400 * time.Millisecond,
+		HealthCheckInterval:     30 * time.Second,
+		HealthCheckTimeout:      3 * time.Second,
+		HealthCheckThreshold:    4,
+		CacheMaxEntries:         500,
+		CacheGeocodingTTL:       time.Hour,
+		CacheNotFoundTTL:        5 * time.Minute,
+		CacheForecastTTL:        2 * time.Minute,
+		MySQLMaxOpenConnections: 5,
+		LookupLogQueueSize:      50,
+		LookupLogWriteTimeout:   500 * time.Millisecond,
 	}
 	if loadedConfig != want {
 		t.Errorf("Load() = %+v, want %+v", loadedConfig, want)
@@ -238,9 +249,11 @@ func TestLoadRequiresBudgetsToNest(t *testing.T) {
 func TestLoadRejectsInvalidIntegers(t *testing.T) {
 	// Each setting with a value just above its own maximum.
 	aboveMaximum := map[string]string{
-		EnvUpstreamMaxAttempts:  "11",
-		EnvHealthCheckThreshold: "11",
-		EnvCacheMaxEntries:      "1000001",
+		EnvUpstreamMaxAttempts:     "11",
+		EnvHealthCheckThreshold:    "11",
+		EnvCacheMaxEntries:         "1000001",
+		EnvMySQLMaxOpenConnections: "101",
+		EnvLookupLogQueueSize:      "100001",
 	}
 	for key, tooLarge := range aboveMaximum {
 		for _, rawValue := range []string{"three", "0", tooLarge} {
@@ -304,11 +317,15 @@ func TestEnvironmentConstantsMatchTags(t *testing.T) {
 		EnvUpstreamAttemptTimeout, EnvUpstreamMaxAttempts, EnvUpstreamRetryBaseDelay,
 		EnvUpstreamRetryMaxDelay, EnvHealthCheckInterval, EnvHealthCheckTimeout,
 		EnvHealthCheckThreshold, EnvCacheMaxEntries, EnvCacheGeocodingTTL, EnvCacheNotFoundTTL,
-		EnvCacheForecastTTL,
+		EnvCacheForecastTTL, EnvMySQLDSN, EnvMySQLMaxOpenConnections, EnvMySQLMigrate,
+		EnvLookupLogQueueSize, EnvLookupLogWriteTimeout,
 	}
 	tags := make(map[string]bool)
 	for field := range reflect.TypeFor[Config]().Fields() {
-		tags[field.Tag.Get(environmentTag)] = true
+		// "-" marks a field derived from another, such as the parsed DSN.
+		if tag := field.Tag.Get(environmentTag); tag != "-" {
+			tags[tag] = true
+		}
 	}
 	for _, constant := range constants {
 		if !tags[constant] {
@@ -345,5 +362,42 @@ func TestNameVariablesKeepsErrorsItCannotRename(t *testing.T) {
 	err := nameVariables(env.AggregateError{Errors: []error{otherFieldError}})
 	if !errors.Is(err, otherFieldError) {
 		t.Errorf("nameVariables(aggregate) = %v, want the field error kept", err)
+	}
+}
+
+func TestLoadParsesMySQLDSN(t *testing.T) {
+	loadedConfig, err := Load(fakeEnvironment(map[string]string{
+		EnvMySQLDSN: "weather:secret@tcp(db.internal:3306)/weather",
+	}))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if loadedConfig.MySQL == nil || loadedConfig.MySQL.Addr != "db.internal:3306" ||
+		loadedConfig.MySQL.DBName != "weather" || loadedConfig.MySQL.Passwd != "secret" {
+		t.Errorf("MySQL = %+v, want the parsed DSN", loadedConfig.MySQL)
+	}
+}
+
+func TestLoadLeavesMySQLOffWithoutDSN(t *testing.T) {
+	loadedConfig, err := Load(fakeEnvironment(nil))
+	if err != nil || loadedConfig.MySQL != nil {
+		t.Errorf("MySQL = %+v, %v; want nil when MYSQL_DSN is unset", loadedConfig.MySQL, err)
+	}
+}
+
+func TestLoadRejectsBadMySQLDSNWithoutEchoingIt(t *testing.T) {
+	testCases := map[string]string{
+		"weather:s3cr3t-password@tcp(db:3306)/":           "must name a database",
+		"weather:s3cr3t-password@tcp(db:3306/weather?x=%": "not a valid MySQL DSN",
+	}
+	for dsn, wantErrorContain := range testCases {
+		_, err := Load(fakeEnvironment(map[string]string{EnvMySQLDSN: dsn}))
+		if err == nil || !strings.Contains(err.Error(), wantErrorContain) {
+			t.Errorf("Load(%s) error = %v, want %q", EnvMySQLDSN, err, wantErrorContain)
+			continue
+		}
+		if strings.Contains(err.Error(), "s3cr3t-password") {
+			t.Errorf("error %q echoes the DSN's password", err)
+		}
 	}
 }

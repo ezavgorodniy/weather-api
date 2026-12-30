@@ -560,3 +560,19 @@ func TestSwaggerUIAssetsAreServedAndCached(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteWeatherMatchesTheGeneratedRouter(t *testing.T) {
+	var pattern, location string
+	inspect := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+			next.ServeHTTP(responseWriter, request)
+			pattern, location = request.Pattern, request.PathValue(LocationPathValue)
+		})
+	}
+	inspect(testRouter(&fakeWeatherLooker{})).ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodGet, "/weather/Lisbon", nil))
+
+	if pattern != RouteWeather || location != "Lisbon" {
+		t.Errorf("pattern %q with location %q, want %q with Lisbon", pattern, location, RouteWeather)
+	}
+}

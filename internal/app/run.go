@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,6 +24,7 @@ import (
 	"github.com/ezavgorodniy/weather-api/internal/config"
 	"github.com/ezavgorodniy/weather-api/internal/health"
 	"github.com/ezavgorodniy/weather-api/internal/httpapi"
+	"github.com/ezavgorodniy/weather-api/internal/lookuplog"
 	"github.com/ezavgorodniy/weather-api/internal/observability"
 	"github.com/ezavgorodniy/weather-api/internal/provider/openmeteo"
 	"github.com/ezavgorodniy/weather-api/internal/retry"
@@ -58,22 +61,34 @@ type instrumentsFactory func(
 // cacheStoreFactory creates the store the caches share, and a function that releases it.
 type cacheStoreFactory func(maxEntries int) (store.StoreInterface, func(), error)
 
+// lookupLogOpener connects to the lookup log database.
+type lookupLogOpener func(
+	ctx context.Context, options lookuplog.OpenOptions,
+) (*sql.DB, func() error, error)
+
+// lookupLogMigrator applies the lookup log migrations.
+type lookupLogMigrator func(ctx context.Context, database *sql.DB, files fs.FS) error
+
 // runDependencies are the collaborators Run creates for production and tests replace.
 type runDependencies struct {
-	newCacheStore   cacheStoreFactory
-	metricsRegistry observability.MetricsRegistry
-	newSpanExporter spanExporterFactory
-	newInstruments  instrumentsFactory
+	openLookupLog    lookupLogOpener
+	migrateLookupLog lookupLogMigrator
+	newCacheStore    cacheStoreFactory
+	metricsRegistry  observability.MetricsRegistry
+	newSpanExporter  spanExporterFactory
+	newInstruments   instrumentsFactory
 }
 
 // Run loads configuration from environment, starts the HTTP server, and blocks
 // until ctx is cancelled and the server has shut down. JSON logs go to output.
 func Run(ctx context.Context, environment config.Environment, output io.Writer) error {
 	return run(ctx, environment, output, runDependencies{
-		metricsRegistry: prometheus.NewRegistry(),
-		newSpanExporter: newOTLPSpanExporter,
-		newInstruments:  observability.NewInstruments,
-		newCacheStore:   cache.NewMemoryStore,
+		metricsRegistry:  prometheus.NewRegistry(),
+		newSpanExporter:  newOTLPSpanExporter,
+		newInstruments:   observability.NewInstruments,
+		newCacheStore:    cache.NewMemoryStore,
+		openLookupLog:    lookuplog.Open,
+		migrateLookupLog: lookuplog.Migrate,
 	})
 }
 
@@ -113,19 +128,21 @@ func run(
 
 	readiness := &httpapi.Readiness{}
 	healthChecker := newHealthChecker(serviceConfig, logger)
-	handler, closeHandler, err := newHandler(handlerParts{
-		serviceConfig:  serviceConfig,
-		telemetry:      telemetry,
-		readiness:      readiness,
-		healthChecker:  healthChecker,
-		logger:         logger,
-		newInstruments: dependencies.newInstruments,
-		newCacheStore:  dependencies.newCacheStore,
+	handler, closeHandler, err := newHandler(ctx, handlerParts{
+		serviceConfig:    serviceConfig,
+		telemetry:        telemetry,
+		readiness:        readiness,
+		healthChecker:    healthChecker,
+		logger:           logger,
+		newInstruments:   dependencies.newInstruments,
+		newCacheStore:    dependencies.newCacheStore,
+		openLookupLog:    dependencies.openLookupLog,
+		migrateLookupLog: dependencies.migrateLookupLog,
 	})
 	if err != nil {
 		return err
 	}
-	// Runs after the servers have stopped, so no request is using the caches.
+	// Runs after the servers have stopped, so no request is using the caches or the log.
 	defer closeHandler()
 
 	listeners, err := listen(ctx, serviceConfig, handler)
@@ -234,21 +251,28 @@ func newTelemetry(
 
 // handlerParts are the inputs newHandler assembles into the HTTP handler.
 type handlerParts struct {
-	serviceConfig  config.Config
-	telemetry      *observability.Telemetry
-	readiness      *httpapi.Readiness
-	healthChecker  *health.Checker
-	logger         *slog.Logger
-	newInstruments instrumentsFactory
-	newCacheStore  cacheStoreFactory
+	serviceConfig    config.Config
+	telemetry        *observability.Telemetry
+	readiness        *httpapi.Readiness
+	healthChecker    *health.Checker
+	logger           *slog.Logger
+	newInstruments   instrumentsFactory
+	newCacheStore    cacheStoreFactory
+	openLookupLog    lookupLogOpener
+	migrateLookupLog lookupLogMigrator
 }
 
 // newHandler builds the dependency graph behind the HTTP routes and wraps it in middleware.
 // Request order: tracing span, request ID, security headers, access log, panic recovery,
 // route tracking, mux.
-func newHandler(parts handlerParts) (http.Handler, func(), error) {
+func newHandler(ctx context.Context, parts handlerParts) (http.Handler, func(), error) {
 	instruments, err := parts.newInstruments(parts.telemetry.Meter(), parts.telemetry.Tracer(),
 		parts.logger, parts.healthChecker)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Started before the caches, so a database failure at startup leaves nothing to stop.
+	lookupLogMiddleware, stopLookupLog, err := startLookupLog(ctx, parts, instruments)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -272,6 +296,7 @@ func newHandler(parts handlerParts) (http.Handler, func(), error) {
 	)
 	cacheStore, closeCacheStore, err := parts.newCacheStore(parts.serviceConfig.CacheMaxEntries)
 	if err != nil {
+		stopLookupLog()
 		return nil, nil, err
 	}
 	// The caches sit between the domain service and the provider, so the lookup span and
@@ -281,10 +306,11 @@ func newHandler(parts handlerParts) (http.Handler, func(), error) {
 		instruments.RecordCacheLookup)
 	cachingFetcher := cache.NewCachingConditionsFetcher(openMeteoClient, cacheStore,
 		parts.serviceConfig.CacheForecastTTL, instruments.RecordCacheLookup)
-	closeCaches := func() {
+	closeHandler := func() {
 		_ = cachingGeocoder.Close()
 		_ = cachingFetcher.Close()
 		closeCacheStore()
+		stopLookupLog()
 	}
 	weatherService := weather.NewService(cachingGeocoder, cachingFetcher)
 	instrumentedLooker := instruments.InstrumentLooker(weatherService)
@@ -296,12 +322,70 @@ func newHandler(parts handlerParts) (http.Handler, func(), error) {
 		MetricsHandler: parts.telemetry.MetricsHandler(),
 		Logger:         parts.logger,
 	})
-	return parts.telemetry.InstrumentServer(serviceName, router,
+	// The lookup log sits inside the request ID and trace, which it records, and outside
+	// panic recovery, so it sees the final status.
+	middlewares := []func(http.Handler) http.Handler{
 		observability.RequestID,
 		httpapi.SecurityHeaders,
 		observability.AccessLog(parts.logger),
-		httpapi.Recover(parts.logger),
-	), closeCaches, nil
+	}
+	if lookupLogMiddleware != nil {
+		middlewares = append(middlewares, lookupLogMiddleware)
+	}
+	middlewares = append(middlewares, httpapi.Recover(parts.logger))
+	return parts.telemetry.InstrumentServer(serviceName, router, middlewares...),
+		closeHandler, nil
+}
+
+// startLookupLog connects to MySQL, applies migrations, and starts the queue that logs
+// weather lookup responses, when MYSQL_DSN is set. It returns the middleware that feeds the
+// queue and a function that drains it and closes the database; with logging off, the
+// middleware is nil and stopping does nothing.
+func startLookupLog(
+	ctx context.Context, parts handlerParts, instruments *observability.Instruments,
+) (middleware func(http.Handler) http.Handler, stop func(), err error) {
+	serviceConfig := parts.serviceConfig
+	if serviceConfig.MySQL == nil {
+		return nil, func() {}, nil
+	}
+
+	database, closeDatabase, err := parts.openLookupLog(ctx, lookuplog.OpenOptions{
+		Config:             serviceConfig.MySQL,
+		MaxOpenConnections: serviceConfig.MySQLMaxOpenConnections,
+		TracerProvider:     parts.telemetry.TracerProvider(),
+		MeterProvider:      parts.telemetry.MeterProvider(),
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("lookup log: %w", err)
+	}
+	if serviceConfig.MySQLMigrate {
+		if err := parts.migrateLookupLog(ctx, database, lookuplog.MigrationFiles); err != nil {
+			_ = closeDatabase()
+			return nil, nil, fmt.Errorf("lookup log: %w", err)
+		}
+	}
+
+	queue := lookuplog.NewQueue(lookuplog.NewMySQLStore(lookuplog.NewQueries(database)),
+		serviceConfig.LookupLogQueueSize, serviceConfig.LookupLogWriteTimeout,
+		instruments.RecordLookupLog, parts.logger)
+	go queue.Run()
+
+	stop = func() {
+		closeContext, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx), serviceConfig.ShutdownTimeout)
+		defer cancel()
+		if err := queue.Close(closeContext); err != nil {
+			parts.logger.WarnContext(closeContext, "lookup log entries lost at shutdown",
+				slog.String("error", err.Error()))
+		}
+		if err := closeDatabase(); err != nil {
+			parts.logger.WarnContext(closeContext, "lookup log database close failed",
+				slog.String("error", err.Error()))
+		}
+	}
+	middleware = lookuplog.Middleware(queue, httpapi.RouteWeather, httpapi.LocationPathValue,
+		observability.RequestIDFromContext)
+	return middleware, stop, nil
 }
 
 // Dependency names in health reports and the dependency_up metric.

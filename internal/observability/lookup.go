@@ -44,6 +44,7 @@ type Instruments struct {
 	lookupDuration metric.Float64Histogram
 	retryCounter   metric.Int64Counter
 	cacheLookups   metric.Int64Counter
+	lookupLog      metric.Int64Counter
 }
 
 // HealthReporter reports the latest dependency health. health.Checker satisfies it.
@@ -58,6 +59,7 @@ type HealthReporter interface {
 //	upstream.retries         counter, by server.address and reason
 //	dependency.up            gauge, 1 when a dependency is up, by dependency
 //	weather.cache.lookups    counter, by cache and result (hit or miss)
+//	weather.lookup_log.entries  counter, by result (written, failed, or dropped)
 func NewInstruments(
 	meter metric.Meter, tracer trace.Tracer, logger *slog.Logger, healthReporter HealthReporter,
 ) (*Instruments, error) {
@@ -88,7 +90,11 @@ func NewInstruments(
 	cacheLookups, cacheErr := meter.Int64Counter("weather.cache.lookups",
 		metric.WithDescription("Cache lookups by cache and result; a miss calls the provider."),
 		metric.WithUnit("{lookup}"))
-	if err := errors.Join(counterErr, histogramErr, retryErr, gaugeErr, cacheErr); err != nil {
+	lookupLog, lookupLogErr := meter.Int64Counter("weather.lookup_log.entries",
+		metric.WithDescription("Lookup responses logged to the database, by result."),
+		metric.WithUnit("{entry}"))
+	if err := errors.Join(counterErr, histogramErr, retryErr, gaugeErr, cacheErr,
+		lookupLogErr); err != nil {
 		return nil, fmt.Errorf("create domain instruments: %w", err)
 	}
 
@@ -99,6 +105,7 @@ func NewInstruments(
 		lookupDuration: lookupDuration,
 		retryCounter:   retryCounter,
 		cacheLookups:   cacheLookups,
+		lookupLog:      lookupLog,
 	}, nil
 }
 
@@ -130,6 +137,12 @@ func (instruments *Instruments) RecordCacheLookup(ctx context.Context, cacheName
 	}
 	instruments.cacheLookups.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("cache", cacheName), attribute.String("result", result)))
+}
+
+// RecordLookupLog counts one logged response by result. Its signature matches
+// lookuplog.Recorder.
+func (instruments *Instruments) RecordLookupLog(ctx context.Context, result string) {
+	instruments.lookupLog.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 }
 
 // InstrumentedWeatherLooker decorates a WeatherLooker with a span, outcome metrics, and

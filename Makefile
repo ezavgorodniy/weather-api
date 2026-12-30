@@ -48,8 +48,8 @@ fmt-check: ## Fail if any Go file is not gofmt-formatted
 	@unformatted="$$(gofmt -l $$(git ls-files '*.go' | grep -v '\.gen\.go$$' | grep -v '/sqlcdb/'))"; \
 	if [ -n "$$unformatted" ]; then echo "not gofmt-formatted:"; echo "$$unformatted"; exit 1; fi
 
-vet: ## Run go vet, including the e2e-tagged files
-	go vet -tags e2e ./...
+vet: ## Run go vet, including the e2e- and integration-tagged files
+	go vet -tags e2e,integration ./...
 
 lint: ## Run golangci-lint
 	golangci-lint run ./...
@@ -60,7 +60,7 @@ vuln: ## Report known vulnerabilities reachable from the code
 test: ## Run unit tests with the race detector
 	go test -race ./...
 
-cover: ## Run unit tests and enforce 100% coverage
+cover: ## Run unit and integration tests (needs Docker) and enforce 100% coverage
 	./scripts/coverage.sh
 
 e2e: ## Run the end-to-end suite against the stub upstream
