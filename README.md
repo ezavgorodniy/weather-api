@@ -94,6 +94,7 @@ Settings are environment variables:
 - [ADR 0005: OpenAPI spec-first](docs/adr/0005-openapi-spec-first.md): why the server is generated from the spec.
 - [ADR 0006: Swagger UI from a CDN](docs/adr/0006-swagger-ui-from-cdn.md): the `/swagger` paths, and the CDN dependency first accepted for the demonstration.
 - [ADR 0008: vendored Swagger UI](docs/adr/0008-vendored-swagger-ui.md): why Swagger UI now ships inside the binary.
+- [ADR 0009: health checker](docs/adr/0009-keep-health-checker.md): why the health checker stays hand-written.
 - [ADR 0007: untrusted input](docs/adr/0007-untrusted-input-and-third-parties.md): validation, limits, and what is shared with third parties.
 - [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.
