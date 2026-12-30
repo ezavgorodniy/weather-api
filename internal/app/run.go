@@ -117,12 +117,16 @@ func run(
 		return err
 	}
 
-	var listenConfig net.ListenConfig
-	listener, err := listenConfig.Listen(ctx, "tcp", serviceConfig.HTTPAddress)
+	listeners, err := listen(ctx, serviceConfig, handler)
 	if err != nil {
-		return fmt.Errorf("listen on %q: %w", serviceConfig.HTTPAddress, err)
+		return err
 	}
-	logger.InfoContext(ctx, "listening", slog.String("address", listener.Addr().String()))
+	listeningAttributes := []any{slog.String("address", listeners[0].listener.Addr().String())}
+	if len(listeners) > 1 {
+		listeningAttributes = append(listeningAttributes,
+			slog.String("admin_address", listeners[1].listener.Addr().String()))
+	}
+	logger.InfoContext(ctx, "listening", listeningAttributes...)
 
 	// Probing runs for as long as the server does, and has stopped before telemetry shuts
 	// down so its last results are not lost.
@@ -137,9 +141,71 @@ func run(
 		<-checkerStopped
 	}()
 
-	serveErr := NewServer(serviceConfig, handler, readiness, logger).Serve(ctx, listener)
+	serveErr := serveAll(ctx, serviceConfig, listeners, readiness, logger)
 	logger.InfoContext(ctx, "stopped")
 	return serveErr
+}
+
+// boundListener is a listener and the handler to serve on it.
+type boundListener struct {
+	listener net.Listener
+	handler  http.Handler
+}
+
+// listen opens the main listener and, when ADMIN_HTTP_ADDRESS is set, the admin listener. The
+// two share one router: the main listener stops serving metrics and probes, and the admin
+// listener serves only those.
+func listen(
+	ctx context.Context, serviceConfig config.Config, handler http.Handler,
+) ([]boundListener, error) {
+	var listenConfig net.ListenConfig
+	mainListener, err := listenConfig.Listen(ctx, "tcp", serviceConfig.HTTPAddress)
+	if err != nil {
+		return nil, fmt.Errorf("listen on %q: %w", serviceConfig.HTTPAddress, err)
+	}
+	if serviceConfig.AdminHTTPAddress == "" {
+		return []boundListener{{listener: mainListener, handler: handler}}, nil
+	}
+
+	adminListener, err := listenConfig.Listen(ctx, "tcp", serviceConfig.AdminHTTPAddress)
+	if err != nil {
+		_ = mainListener.Close()
+		return nil, fmt.Errorf("listen on %q: %w", serviceConfig.AdminHTTPAddress, err)
+	}
+	operationalPaths := httpapi.OperationalPaths()
+	return []boundListener{
+		{listener: mainListener, handler: httpapi.ExceptPaths(handler, operationalPaths)},
+		{listener: adminListener, handler: httpapi.OnlyPaths(handler, operationalPaths)},
+	}, nil
+}
+
+// serveAll serves every listener until ctx is cancelled or one of them fails, then shuts all
+// of them down, so the process never keeps running with only part of its listeners.
+func serveAll(
+	ctx context.Context,
+	serviceConfig config.Config,
+	listeners []boundListener,
+	readiness *httpapi.Readiness,
+	logger *slog.Logger,
+) error {
+	serveContext, stopServing := context.WithCancel(ctx)
+	defer stopServing()
+
+	serveResults := make(chan error, len(listeners))
+	for _, bound := range listeners {
+		server := NewServer(serviceConfig, bound.handler, readiness, logger)
+		go func() {
+			err := server.Serve(serveContext, bound.listener)
+			stopServing()
+			serveResults <- err
+		}()
+	}
+
+	var serveErrors []error
+	for range listeners {
+		serveErrors = append(serveErrors, <-serveResults)
+	}
+	return errors.Join(serveErrors...)
 }
 
 // newTelemetry builds the metric and trace pipelines, exporting spans only when an OTLP

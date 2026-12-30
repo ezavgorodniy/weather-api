@@ -19,7 +19,9 @@ tags:
   - name: weather
     description: Weather lookups
   - name: operations
-    description: Probes for orchestrators, load balancers, and monitoring
+    description: |
+      Probes for orchestrators, load balancers, and monitoring. When `ADMIN_HTTP_ADDRESS` is
+      set, these and `/metrics` are served only on that address.
 paths:
   /weather/{location}:
     get:

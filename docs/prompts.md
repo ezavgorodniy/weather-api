@@ -119,3 +119,9 @@ Date: 2026-12-30
 > - add typical Go optimisations for a performance
 > - add some protection against 3rd party API serving harmful information
 > -
+
+Clarifications:
+
+| Question | Answer |
+|---|---|
+| Which default should the service use for a separate admin port? | Opt-in admin port (Recommended): with `ADMIN_HTTP_ADDRESS` unset, everything stays on `:8080` so reviewers find `/metrics` where they expect it; when set, `/metrics` and the probes move there and `:8080` serves only the API and Swagger. The README and `docs/security.md` say to set it in production. |

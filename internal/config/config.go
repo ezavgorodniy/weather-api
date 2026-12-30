@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"strconv"
 	"time"
@@ -15,6 +16,7 @@ import (
 //nolint:gosec // G101 false positive: these are variable names, not credentials.
 const (
 	EnvHTTPAddress           = "HTTP_ADDRESS"
+	EnvAdminHTTPAddress      = "ADMIN_HTTP_ADDRESS"
 	EnvHTTPReadHeaderTimeout = "HTTP_READ_HEADER_TIMEOUT"
 	EnvHTTPReadTimeout       = "HTTP_READ_TIMEOUT"
 	EnvHTTPWriteTimeout      = "HTTP_WRITE_TIMEOUT"
@@ -81,6 +83,9 @@ type LookupEnvFunc func(key string) (value string, found bool)
 type Config struct {
 	// HTTPAddress is the host:port the HTTP server listens on.
 	HTTPAddress string
+	// AdminHTTPAddress, when set, is a second listener that serves /metrics and the probes,
+	// which the main listener then stops serving. Empty keeps everything on HTTPAddress.
+	AdminHTTPAddress string
 	// HTTPReadHeaderTimeout bounds how long a client may take to send request headers,
 	// which protects against slow-loris style connections.
 	HTTPReadHeaderTimeout time.Duration
@@ -132,10 +137,15 @@ type durationSetting struct {
 // It returns every invalid value in one joined error so an operator can fix them all at once.
 func Load(lookupEnvironment LookupEnvFunc) (Config, error) {
 	loadedConfig := Config{
-		HTTPAddress: stringOrDefault(lookupEnvironment, EnvHTTPAddress, DefaultHTTPAddress),
+		HTTPAddress:      stringOrDefault(lookupEnvironment, EnvHTTPAddress, DefaultHTTPAddress),
+		AdminHTTPAddress: stringOrDefault(lookupEnvironment, EnvAdminHTTPAddress, ""),
 	}
 
 	var validationErrors []error
+	if sharesFixedAddress(loadedConfig.AdminHTTPAddress, loadedConfig.HTTPAddress) {
+		validationErrors = append(validationErrors, fmt.Errorf("%s must differ from %s",
+			EnvAdminHTTPAddress, EnvHTTPAddress))
+	}
 	urlSettings := []struct {
 		environmentKey string
 		defaultValue   string
@@ -282,6 +292,16 @@ func Load(lookupEnvironment LookupEnvFunc) (Config, error) {
 		return Config{}, fmt.Errorf("invalid configuration: %w", errors.Join(validationErrors...))
 	}
 	return loadedConfig, nil
+}
+
+// sharesFixedAddress reports whether the admin listener would collide with the main one.
+// Port 0 asks the system for any free port, so two such listeners never collide.
+func sharesFixedAddress(adminAddress, mainAddress string) bool {
+	if adminAddress != mainAddress {
+		return false
+	}
+	_, port, err := net.SplitHostPort(adminAddress)
+	return err != nil || port != "0"
 }
 
 // stringOrDefault returns the environment value for key, or defaultValue when unset or empty.

@@ -245,3 +245,33 @@ func TestLoadRejectsInvalidLogLevel(t *testing.T) {
 		t.Errorf("Load() error = %v, want an error naming %s", err, EnvLogLevel)
 	}
 }
+
+func TestLoadRejectsAdminAddressEqualToMainAddress(t *testing.T) {
+	_, err := Load(fakeEnvironment(map[string]string{
+		EnvHTTPAddress:      ":8080",
+		EnvAdminHTTPAddress: ":8080",
+	}))
+	if err == nil || !strings.Contains(err.Error(), EnvAdminHTTPAddress) {
+		t.Errorf("Load() error = %v, want an error naming %s", err, EnvAdminHTTPAddress)
+	}
+}
+
+func TestLoadAllowsTwoListenersOnAnyFreePort(t *testing.T) {
+	_, err := Load(fakeEnvironment(map[string]string{
+		EnvHTTPAddress:      "127.0.0.1:0",
+		EnvAdminHTTPAddress: "127.0.0.1:0",
+	}))
+	if err != nil {
+		t.Errorf("Load() error = %v, want port 0 allowed for both", err)
+	}
+}
+
+func TestLoadRejectsEqualUnparsableAddresses(t *testing.T) {
+	_, err := Load(fakeEnvironment(map[string]string{
+		EnvHTTPAddress:      "nonsense",
+		EnvAdminHTTPAddress: "nonsense",
+	}))
+	if err == nil || !strings.Contains(err.Error(), EnvAdminHTTPAddress) {
+		t.Errorf("Load() error = %v, want an error naming %s", err, EnvAdminHTTPAddress)
+	}
+}

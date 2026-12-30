@@ -22,7 +22,9 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 COPY --from=build /out/weather-api /weather-api
 
 USER nonroot:nonroot
-EXPOSE 8080
+# 8080 serves the API. 9090 is the conventional choice for ADMIN_HTTP_ADDRESS, used only when
+# that variable is set; the HEALTHCHECK follows it.
+EXPOSE 8080 9090
 
 # Liveness only: an Open-Meteo outage must not mark the container unhealthy (ADR 0004).
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \

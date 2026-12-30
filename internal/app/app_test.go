@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/ezavgorodniy/weather-api/internal/config"
+	"github.com/ezavgorodniy/weather-api/internal/httpapi"
 	"github.com/ezavgorodniy/weather-api/internal/observability"
 )
 
@@ -160,18 +161,28 @@ func startService(
 	return nil
 }
 
-// listeningAddress finds the address in the service's "listening" log record.
+// listeningAddress finds the main address in the service's "listening" log record.
 func listeningAddress(logOutput string) (string, bool) {
+	record, found := listeningRecord(logOutput)
+	return record.Address, found
+}
+
+// listeningRecordFields are the fields of the "listening" log record.
+type listeningRecordFields struct {
+	Message      string `json:"msg"`
+	Address      string `json:"address"`
+	AdminAddress string `json:"admin_address"`
+}
+
+// listeningRecord finds the service's "listening" log record.
+func listeningRecord(logOutput string) (listeningRecordFields, bool) {
 	for _, line := range strings.Split(logOutput, "\n") {
-		var record struct {
-			Message string `json:"msg"`
-			Address string `json:"address"`
-		}
+		var record listeningRecordFields
 		if json.Unmarshal([]byte(line), &record) == nil && record.Message == "listening" {
-			return record.Address, true
+			return record, true
 		}
 	}
-	return "", false
+	return listeningRecordFields{}, false
 }
 
 // stop cancels the service and returns the error run produced.
@@ -644,5 +655,84 @@ func TestServerRejectsOversizedHeaders(t *testing.T) {
 	}
 	if err := service.stop(t); err != nil {
 		t.Errorf("run() error = %v", err)
+	}
+}
+
+func TestRunServesOperationalEndpointsOnAdminListener(t *testing.T) {
+	fakeOpenMeteo := newFakeOpenMeteo(t)
+	service := startService(t, map[string]string{
+		config.EnvAdminHTTPAddress: "127.0.0.1:0",
+		config.EnvGeocodingURL:     fakeOpenMeteo.URL + "/search",
+		config.EnvForecastURL:      fakeOpenMeteo.URL + "/forecast",
+	}, testDependencies(nil))
+	record, _ := listeningRecord(service.output.String())
+	if record.AdminAddress == "" {
+		t.Fatalf("listening record = %+v, want an admin address", record)
+	}
+	adminBaseURL := "http://" + record.AdminAddress
+	waitForStatus(t, adminBaseURL+"/ready", http.StatusOK)
+
+	wantStatusCodes := map[string]int{
+		service.baseURL + "/weather/London": http.StatusOK,
+		service.baseURL + "/swagger/":       http.StatusOK,
+		service.baseURL + "/metrics":        http.StatusNotFound,
+		service.baseURL + "/health":         http.StatusNotFound,
+		adminBaseURL + "/metrics":           http.StatusOK,
+		adminBaseURL + "/livez":             http.StatusOK,
+		adminBaseURL + "/health":            http.StatusOK,
+		adminBaseURL + "/weather/London":    http.StatusNotFound,
+	}
+	for url, wantStatusCode := range wantStatusCodes {
+		if statusCode, _ := get(t, url); statusCode != wantStatusCode {
+			t.Errorf("GET %s = %d, want %d", url, statusCode, wantStatusCode)
+		}
+	}
+
+	healthcheckEnvironment := fakeEnvironment(map[string]string{
+		config.EnvHTTPAddress:      strings.TrimPrefix(service.baseURL, "http://"),
+		config.EnvAdminHTTPAddress: record.AdminAddress,
+	})
+	if err := Healthcheck(context.Background(), healthcheckEnvironment,
+		&http.Client{Timeout: time.Second}); err != nil {
+		t.Errorf("Healthcheck() error = %v, want it to probe the admin listener", err)
+	}
+	if err := service.stop(t); err != nil {
+		t.Errorf("run() error = %v", err)
+	}
+}
+
+func TestRunReportsAdminListenFailure(t *testing.T) {
+	occupiedListener := listenOnLoopback(t)
+	defer func() { _ = occupiedListener.Close() }()
+
+	err := run(context.Background(), fakeEnvironment(map[string]string{
+		config.EnvHTTPAddress:      "127.0.0.1:0",
+		config.EnvAdminHTTPAddress: occupiedListener.Addr().String(),
+	}), &synchronizedBuffer{}, testDependencies(nil))
+	if err == nil || !strings.Contains(err.Error(), occupiedListener.Addr().String()) {
+		t.Errorf("run() error = %v, want a listen error for the admin address", err)
+	}
+}
+
+func TestServeAllStopsEveryListenerWhenOneFails(t *testing.T) {
+	failingListener := listenOnLoopback(t)
+	_ = failingListener.Close()
+	healthyListener := listenOnLoopback(t)
+
+	result := make(chan error, 1)
+	go func() {
+		result <- serveAll(context.Background(), testConfig(time.Second), []boundListener{
+			{listener: healthyListener, handler: http.NotFoundHandler()},
+			{listener: failingListener, handler: http.NotFoundHandler()},
+		}, &httpapi.Readiness{}, slog.New(slog.DiscardHandler))
+	}()
+
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "serve:") {
+			t.Errorf("serveAll() error = %v, want the failed listener's error", err)
+		}
+	case <-time.After(testWaitTimeout):
+		t.Fatal("serveAll kept running after a listener failed")
 	}
 }

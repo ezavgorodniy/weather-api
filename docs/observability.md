@@ -82,7 +82,8 @@ strings are left out of logs, and the access log truncates paths longer than 256
 ## Health
 
 The service exposes three probe endpoints, with the reasons in
-[ADR 0004](adr/0004-health-checks.md):
+[ADR 0004](adr/0004-health-checks.md). They and `/metrics` are on the API's listener, or on
+`ADMIN_HTTP_ADDRESS` alone when that is set:
 
 | Endpoint | Checks | Use it for |
 |---|---|---|

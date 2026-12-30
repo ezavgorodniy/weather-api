@@ -37,7 +37,8 @@ func Execute(
 	return Healthcheck(ctx, lookupEnvironment, &http.Client{Timeout: healthcheckTimeout})
 }
 
-// Healthcheck returns nil when the server at HTTP_ADDRESS answers GET /livez with 200.
+// Healthcheck returns nil when the server answers GET /livez with 200, on ADMIN_HTTP_ADDRESS
+// when it is set and HTTP_ADDRESS otherwise.
 func Healthcheck(
 	ctx context.Context, lookupEnvironment config.LookupEnvFunc, client *http.Client,
 ) error {
@@ -45,7 +46,12 @@ func Healthcheck(
 	if err != nil {
 		return err
 	}
-	address, err := loopbackAddress(serviceConfig.HTTPAddress)
+	// /livez moves to the admin listener when there is one.
+	listenAddress := serviceConfig.HTTPAddress
+	if serviceConfig.AdminHTTPAddress != "" {
+		listenAddress = serviceConfig.AdminHTTPAddress
+	}
+	address, err := loopbackAddress(listenAddress)
 	if err != nil {
 		return err
 	}

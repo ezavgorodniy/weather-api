@@ -60,6 +60,7 @@ Settings are environment variables:
 | Variable | Default | Meaning |
 |---|---|---|
 | `HTTP_ADDRESS` | `:8080` | Address the server listens on |
+| `ADMIN_HTTP_ADDRESS` | unset | When set, such as `:9090`, `/metrics` and the probes move to this address and `HTTP_ADDRESS` serves only the API and Swagger UI. Set it in production |
 | `HTTP_READ_HEADER_TIMEOUT` | `5s` | Time allowed to read request headers |
 | `HTTP_READ_TIMEOUT` | `10s` | Time allowed to read the whole request |
 | `HTTP_WRITE_TIMEOUT` | `15s` | Time allowed to write the response |
@@ -132,8 +133,6 @@ Planned work, in rough order:
   and let caching keep outbound calls inside the vendor's quota.
 - **Circuit breaker.** Stop calling an upstream that is failing, instead of retrying every
   request against it ([ADR 0003](docs/adr/0003-upstream-retries.md)).
-- **Admin listener.** Serve `/metrics` and the probes on a separate port that is not exposed
-  publicly.
 - **Self-hosted Swagger UI.** Embed the Swagger UI assets instead of loading them from a CDN
   ([ADR 0006](docs/adr/0006-swagger-ui-from-cdn.md)).
 
