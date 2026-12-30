@@ -84,5 +84,6 @@ Settings are environment variables:
 - [ADR 0003: upstream retries](docs/adr/0003-upstream-retries.md): which failures are retried, and how often.
 - [ADR 0004: health checks](docs/adr/0004-health-checks.md): what `/livez`, `/health`, and `/ready` each check.
 - [ADR 0005: OpenAPI spec-first](docs/adr/0005-openapi-spec-first.md): why the server is generated from the spec.
+- [ADR 0006: Swagger UI from a CDN](docs/adr/0006-swagger-ui-from-cdn.md): the `/swagger` paths, and the CDN dependency accepted for the demonstration.
 - [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.

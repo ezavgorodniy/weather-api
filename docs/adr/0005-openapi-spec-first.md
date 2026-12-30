@@ -5,7 +5,7 @@ audience: [reviewers, developers]
 
 # ADR 0005: Define the API in OpenAPI and generate the server from it
 
-Status: accepted
+Status: accepted. The documentation paths are superseded by [ADR 0006](0006-swagger-ui-from-cdn.md).
 
 ## Context
 
