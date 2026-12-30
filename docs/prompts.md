@@ -170,3 +170,10 @@ Clarifications:
 | Question | Answer |
 |---|---|
 | Which caching library should the service use? | eko/gocache (Recommended): switching to Redis means changing one store constructor and using its maintained Redis or Valkey module; stampede protection through its loadable cache; ristretto as the bounded in-memory store; a small "not found" marker for negative caching. |
+
+## Prompt 8: MySQL response logging
+
+Date: 2026-12-30
+
+> Add Redis or other external cache solution to TODO list in README file and let's move on MySQL implementation
+> For MySQL in implementation use docker images locally, for testing, ensure the solution is covered with automated tests as well (both e2e and unit tests), before jumping into implementation review which 3rd party libraries is most efficient to connect to MySQL to ensure we're not reinventing the wheel.

@@ -121,8 +121,13 @@ best in a tool that follows those links and understands front matter:
 
 Planned work, in rough order:
 
-- **Shared cache.** Replace the in-memory cache store with gocache's Redis or Valkey store, so
-  replicas share cached answers ([ADR 0011](docs/adr/0011-caching-with-gocache.md)).
+- **External cache: Redis or Valkey.** Each replica has its own in-memory cache, so N
+  replicas can call Open-Meteo N times for one place. Replace `cache.NewMemoryStore` with
+  gocache's maintained Redis or Valkey store, behind a `CACHE_BACKEND` setting, so replicas
+  share cached answers ([ADR 0011](docs/adr/0011-caching-with-gocache.md)). This needs a
+  marshaler for the cached types, timeouts so a slow cache never delays a lookup more than
+  calling upstream would, falling back to Open-Meteo when the cache is down, and a Redis
+  container in the end-to-end suite.
 - **Log responses to MySQL or Postgres.** Follow the
   [rules for the database phase](docs/security.md#rules-for-the-database-phase).
 - **Fall back to a second weather provider.** When Open-Meteo fails or times out after its
