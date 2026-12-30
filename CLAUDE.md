@@ -12,8 +12,9 @@ failure handling, and operational practice. The assignment text is in `docs/assi
 
 1. **Go only.** The service, tests, and tooling helpers are written in Go. Shell is allowed only for
    thin scripts under `scripts/`.
-2. **Log every prompt.** Append each user prompt verbatim to `docs/prompts.txt` (numbered, dated
-   separator) and commit it with the step it triggered.
+2. **Log every prompt.** Append each user prompt verbatim to `docs/prompts.md` as a numbered,
+   dated `##` section with the prompt in a blockquote, followed by a table of answers to any
+   clarifying questions. Commit it with the step it triggered.
 3. **This file holds the rules.** When the user adds or changes a rule, update this file in the same
    step.
 4. **Use the skills.** Before writing or reviewing Go, invoke `tm:coding-standards` (Go) and follow it;

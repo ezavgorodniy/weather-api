@@ -84,5 +84,5 @@ Settings are environment variables:
 - [ADR 0003: upstream retries](docs/adr/0003-upstream-retries.md): which failures are retried, and how often.
 - [ADR 0004: health checks](docs/adr/0004-health-checks.md): what `/livez`, `/health`, and `/ready` each check.
 - [ADR 0005: OpenAPI spec-first](docs/adr/0005-openapi-spec-first.md): why the server is generated from the spec.
-- [Prompt log](docs/prompts.txt): every prompt given to the AI assistant, in order.
+- [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.
