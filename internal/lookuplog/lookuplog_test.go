@@ -31,17 +31,20 @@ const testWaitTimeout = 5 * time.Second
 type recordingStore struct {
 	mutex   sync.Mutex
 	entries []Entry
-	err     error
+	// spanContexts are the spans the write contexts carried, one per Insert.
+	spanContexts []trace.SpanContext
+	err          error
 	// block, when set, holds every Insert until it is closed.
 	block chan struct{}
 }
 
-func (store *recordingStore) Insert(_ context.Context, entry Entry) error {
+func (store *recordingStore) Insert(ctx context.Context, entry Entry) error {
 	if store.block != nil {
 		<-store.block
 	}
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
+	store.spanContexts = append(store.spanContexts, trace.SpanContextFromContext(ctx))
 	if store.err != nil {
 		return store.err
 	}
@@ -134,7 +137,8 @@ func TestMiddlewareRecordsWeatherResponses(t *testing.T) {
 	if entry.LocationQuery != "São Paulo" || entry.StatusCode != http.StatusNotFound ||
 		entry.RequestID != "request-1" || entry.TraceID != traceID.String() ||
 		string(entry.ResponseBody) != `{"error":{"code":"location_not_found"}}` ||
-		entry.RequestedAt.Location() != time.UTC || entry.Duration <= 0 {
+		entry.RequestedAt.Location() != time.UTC || entry.Duration <= 0 ||
+		entry.SpanContext.SpanID() != spanID {
 		t.Errorf("entry = %+v, want every field from the request and response", entry)
 	}
 }
@@ -287,7 +291,8 @@ func TestQueueCountsAndLogsFailedWrites(t *testing.T) {
 	_ = queue.Close(context.Background())
 
 	if log.count(ResultFailed) != 1 || !strings.Contains(logOutput.String(), "request-9") ||
-		!strings.Contains(logOutput.String(), "connection refused") {
+		!strings.Contains(logOutput.String(), "connection refused") ||
+		!strings.Contains(logOutput.String(), `"duration_ms":`) {
 		t.Errorf("failed = %d, log = %q; want the failure counted and logged",
 			log.count(ResultFailed), logOutput.String())
 	}
@@ -465,5 +470,32 @@ func TestDrainStoresEveryQueuedEntry(t *testing.T) {
 	queue.drain()
 	if stored := store.stored(); len(stored) != 3 {
 		t.Errorf("drain stored %d entries, want 3", len(stored))
+	}
+}
+
+func TestQueueWritesInTheRequestTraceAndLogsTheQueryDuration(t *testing.T) {
+	traceID, _ := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+	requestSpan := trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID})
+	store := &recordingStore{}
+	logOutput := &bytes.Buffer{}
+	queue := NewQueue(store, 1, time.Second, (&resultLog{}).record,
+		slog.New(slog.NewJSONHandler(logOutput, nil)))
+	go queue.Run()
+	queue.Enqueue(context.Background(), Entry{RequestID: "request-3", SpanContext: requestSpan})
+	_ = queue.Close(context.Background())
+
+	if len(store.spanContexts) != 1 || !store.spanContexts[0].Equal(requestSpan) {
+		t.Errorf("write spans = %v, want the request's span %v", store.spanContexts, requestSpan)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(logOutput.Bytes(), &record); err != nil {
+		t.Fatalf("log %q is not one JSON record: %v", logOutput, err)
+	}
+	_, hasDuration := record["duration_ms"].(float64)
+	_, hasQueueWait := record["queue_wait_ms"].(float64)
+	if record["msg"] != "lookup log written" || record["level"] != "INFO" ||
+		record["request_id"] != "request-3" || !hasDuration || !hasQueueWait {
+		t.Errorf("record = %v, want an INFO write record with both durations", record)
 	}
 }

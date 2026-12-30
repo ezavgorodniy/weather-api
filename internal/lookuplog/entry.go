@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Column limits, matching the weather_lookups table. VARCHAR lengths count characters.
@@ -26,6 +28,12 @@ type Entry struct {
 	StatusCode    int
 	Duration      time.Duration
 	ResponseBody  []byte
+
+	// SpanContext is the request's span, which the write's spans and logs join so they share
+	// its trace. It is not stored.
+	SpanContext trace.SpanContext
+	// enqueuedAt is when the queue accepted the entry, to report how long it waited.
+	enqueuedAt time.Time
 }
 
 // bounded returns entry with every value made safe for its column: text valid UTF-8 and

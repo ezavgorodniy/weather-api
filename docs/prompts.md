@@ -230,3 +230,12 @@ Clarifications:
 | Question | Answer |
 |---|---|
 | If `MYSQL_DSN` is set but MySQL cannot be reached at startup, what should happen? | Keep fail-fast (Recommended): `warn` when `MYSQL_DSN` is unset, `info` with the database address and name when connected, and an `error` log before exiting when the database is unusable. |
+
+## Prompt 14: dependency durations in logs and traces
+
+Date: 2026-12-30
+
+> In MuSQL implementation it seems like observability is not implemented at all.
+> I'd like to have in logs duration of query to MySQL
+> Also I'd like to have in logs duration of query to weather API (this one call which our application is doing to fetch the weather from 3rd party)
+> This has to be with some sort of correlation id (or what is the solution with spans in OpenTelemetry now is most modern?) to be able to understand how much of total request (User hit API call and receive it back) was used for all those external for our API dependencies (MySQL, website with actual weather)

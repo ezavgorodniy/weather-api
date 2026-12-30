@@ -44,6 +44,7 @@ func Middleware(
 			entry.RequestID, _ = requestID(request.Context())
 			if spanContext := trace.SpanContextFromContext(request.Context()); spanContext.HasTraceID() {
 				entry.TraceID = spanContext.TraceID().String()
+				entry.SpanContext = spanContext
 			}
 			queue.Enqueue(request.Context(), entry)
 		})

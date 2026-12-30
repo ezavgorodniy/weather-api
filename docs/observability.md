@@ -60,8 +60,10 @@ spans. Other `OTEL_EXPORTER_OTLP_*` variables, such as headers, are honored. A l
 - A `GET` client span per try of the geocoding and forecast calls. A retried call has one
   span per try. No trace context is sent to Open-Meteo, which does not take part in the trace.
 
-With `MYSQL_DSN` set, each database query is a client span from otelsql. Lookup log writes run
-after the response, so their spans are not part of the request's trace.
+With `MYSQL_DSN` set, each database query is a client span from otelsql. A lookup log write
+joins the trace of the request it records, as a child of the server span: its spans start
+after the response is sent, so a trace view shows them after the request's own spans, outside
+the time the client waited. Startup queries, such as migrations, have traces of their own.
 
 The service continues a caller's W3C `traceparent` but ignores `baggage`. Span attribute values
 are truncated to 256 bytes.
@@ -78,13 +80,14 @@ response header.
 
 | Message | Level | Fields |
 |---|---|---|
-| `request` | `info`, or `error` for 5xx | `method`, `path`, `route`, `status`, `duration_ms` |
-| `upstream request` | `debug`, or `warn` for 5xx | `method`, `host`, `path`, `status`, `duration_ms` |
+| `request` | `info`, or `error` for 5xx | `method`, `path`, `route`, `status`, `duration_ms`, `upstream_calls`, `upstream_duration_ms` |
+| `upstream request` | `info`, or `warn` for 5xx | `method`, `host`, `path`, `status`, `duration_ms` |
 | `upstream request failed` | `warn` | `method`, `host`, `path`, `duration_ms`, `error` |
 | `dependency health changed` | `warn` when down, else `info` | `dependency`, `from`, `to`, `error` |
 | `retrying upstream request` | `info` | `host`, `path`, `next_attempt`, `reason` |
 | `weather lookup failed` | `warn` | `location`, `outcome`, `error`: the provider's own error text |
-| `lookup log write failed` | `warn` | `request_id`, `error` |
+| `lookup log written` | `info` | `request_id`, `duration_ms`: the insert query, `queue_wait_ms`: time queued before it |
+| `lookup log write failed` | `warn` | `request_id`, `duration_ms`, `queue_wait_ms`, `error` |
 | `lookup log entries lost at shutdown` | `warn` | `error`: entries still queued when the shutdown timeout ended |
 | `lookup log database close failed` | `warn` | `error` |
 | `handler panicked` | `error` | `panic`, `stack` |
@@ -98,6 +101,30 @@ response header.
 net/http's own errors, such as malformed connections, are logged at `warn` with the message
 net/http gives them. Requests to `/livez`, `/health`, `/ready`, and `/metrics` are not logged. Upstream query
 strings are left out of logs, and the access log truncates paths longer than 256 bytes.
+
+### Where a request's time goes
+
+`trace_id` is the correlation ID. It is the W3C Trace Context ID, the one OpenTelemetry uses,
+so the same value finds a request's log lines and its trace. For a lookup, the lines with one
+`trace_id` are:
+
+```json
+{"msg":"upstream request","host":"geocoding-api.open-meteo.com","duration_ms":182.4,"trace_id":"7004c2…"}
+{"msg":"upstream request","host":"api.open-meteo.com","duration_ms":121.7,"trace_id":"7004c2…"}
+{"msg":"request","route":"GET /weather/{location}","duration_ms":320.9,"upstream_calls":2,"upstream_duration_ms":304.1,"trace_id":"7004c2…"}
+{"msg":"lookup log written","duration_ms":4.2,"queue_wait_ms":0.3,"trace_id":"7004c2…"}
+```
+
+- `duration_ms` on `request` is what the client waited. `upstream_duration_ms` is the part of it
+  spent in Open-Meteo calls, summed over every try; the rest is the service itself, plus any
+  retry backoff. A cached answer shows `upstream_calls` of 0.
+- The MySQL write is not part of what the client waited: it runs from a queue after the
+  response is sent, so a slow database never slows a lookup. Its own line gives the insert's
+  `duration_ms`, and `queue_wait_ms` shows a backlog building up.
+- A request that waited for an identical lookup already in flight shares its upstream calls,
+  which are counted on the request that made them.
+
+The trace shows the same breakdown as spans, with their nesting, when trace export is on.
 
 ## Health
 

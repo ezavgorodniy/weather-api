@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 )
@@ -194,6 +195,9 @@ func TestAccessLogRecordsRequests(t *testing.T) {
 			if _, isNumber := record["duration_ms"].(float64); !isNumber {
 				t.Errorf("record %v has no numeric duration_ms", record)
 			}
+			if record["upstream_calls"] != 0.0 || record["upstream_duration_ms"] != 0.0 {
+				t.Errorf("record %v, want no upstream calls", record)
+			}
 			if record["route"] != "GET /items/{id}" || record["path"] != "/items/7" ||
 				record["status"] != testCase.wantStatus || record["level"] != testCase.wantLevel {
 				t.Errorf("record = %v, want route, path, status %v, level %s",
@@ -235,7 +239,7 @@ func TestLoggingTransportLevels(t *testing.T) {
 		{
 			name:      "success",
 			transport: respondWith(http.StatusOK),
-			wantLevel: "DEBUG",
+			wantLevel: "INFO",
 		},
 		{
 			name:      "server error",
@@ -272,6 +276,9 @@ func TestLoggingTransportLevels(t *testing.T) {
 				t.Errorf("records = %v, want one %s record for upstream.test/v1/search",
 					records, testCase.wantLevel)
 			}
+			if _, isNumber := records[0]["duration_ms"].(float64); !isNumber {
+				t.Errorf("record %v has no numeric duration_ms", records[0])
+			}
 			if strings.Contains(output.String(), "name=x") {
 				t.Error("log contains the query string")
 			}
@@ -304,5 +311,48 @@ func TestAccessLogTruncatesLongPaths(t *testing.T) {
 		!strings.HasSuffix(path, truncationMarker) {
 		t.Errorf("logged path is %d bytes, want %d ending in %q",
 			len(path), maxLoggedPathBytes+len(truncationMarker), truncationMarker)
+	}
+}
+
+func TestAccessLogTotalsUpstreamCallsForTheRequest(t *testing.T) {
+	const upstreamDelay = 5 * time.Millisecond
+	slowUpstream := roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		time.Sleep(upstreamDelay)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	output := &bytes.Buffer{}
+	logger := NewLogger(output, slog.LevelInfo)
+	client := &http.Client{Transport: NewLoggingTransport(slowUpstream, logger)}
+	handler := AccessLog(logger)(http.HandlerFunc(
+		func(_ http.ResponseWriter, request *http.Request) {
+			// Geocoding, then forecast: two calls made with the request's context.
+			for range 2 {
+				upstreamRequest, _ := http.NewRequestWithContext(request.Context(),
+					http.MethodGet, "https://upstream.test/v1/forecast", nil)
+				response, err := client.Do(upstreamRequest)
+				if err != nil {
+					t.Errorf("upstream call: %v", err)
+					return
+				}
+				_ = response.Body.Close()
+			}
+		}))
+
+	handler.ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodGet, "/weather/London", nil))
+
+	var accessRecord map[string]any
+	for _, record := range logRecords(t, output) {
+		if record["msg"] == "request" {
+			accessRecord = record
+		}
+	}
+	upstreamMilliseconds, _ := accessRecord["upstream_duration_ms"].(float64)
+	totalMilliseconds, _ := accessRecord["duration_ms"].(float64)
+	if accessRecord["upstream_calls"] != 2.0 ||
+		upstreamMilliseconds < 2*float64(upstreamDelay)/float64(time.Millisecond) ||
+		upstreamMilliseconds > totalMilliseconds {
+		t.Errorf("access record = %v, want 2 upstream calls taking at least %s and no more "+
+			"than the request", accessRecord, 2*upstreamDelay)
 	}
 }

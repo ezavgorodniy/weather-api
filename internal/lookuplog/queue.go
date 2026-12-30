@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Outcomes of an entry, as reported to a Recorder.
@@ -63,6 +65,7 @@ func (queue *Queue) Enqueue(ctx context.Context, entry Entry) {
 		return
 	default:
 	}
+	entry.enqueuedAt = time.Now()
 	select {
 	case queue.entries <- entry:
 	default:
@@ -96,18 +99,34 @@ func (queue *Queue) drain() {
 	}
 }
 
-// write stores one entry within the write timeout. The request that produced it is over, so
-// the write gets a context of its own.
+// write stores one entry within the write timeout and logs how long the query took. The
+// request that produced it is over, so the write gets a context of its own, without the
+// request's deadline or cancellation but joined to its span: the database spans then appear
+// in the request's trace, after the response, and the logs carry its trace ID.
 func (queue *Queue) write(entry Entry) {
-	ctx, cancel := context.WithTimeout(context.Background(), queue.writeTimeout)
+	ctx, cancel := context.WithTimeout(
+		trace.ContextWithSpanContext(context.Background(), entry.SpanContext), queue.writeTimeout)
 	defer cancel()
-	if err := queue.store.Insert(ctx, entry.bounded()); err != nil {
+	startedAt := time.Now()
+	err := queue.store.Insert(ctx, entry.bounded())
+	attributes := []any{
+		slog.String("request_id", entry.RequestID),
+		slog.Float64("duration_ms", milliseconds(time.Since(startedAt))),
+		slog.Float64("queue_wait_ms", milliseconds(startedAt.Sub(entry.enqueuedAt))),
+	}
+	if err != nil {
 		queue.record(ctx, ResultFailed)
 		queue.logger.WarnContext(ctx, "lookup log write failed",
-			slog.String("request_id", entry.RequestID), slog.String("error", err.Error()))
+			append(attributes, slog.String("error", err.Error()))...)
 		return
 	}
 	queue.record(ctx, ResultWritten)
+	queue.logger.InfoContext(ctx, "lookup log written", attributes...)
+}
+
+// milliseconds converts duration to fractional milliseconds, as the logs report durations.
+func milliseconds(duration time.Duration) float64 {
+	return float64(duration) / float64(time.Millisecond)
 }
 
 // Close stops accepting entries and waits for queued ones to be stored, until ctx ends.

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
@@ -34,6 +35,23 @@ const (
 
 // requestIDContextKey is the context key for the request ID.
 type requestIDContextKey struct{}
+
+// upstreamTimeContextKey is the context key for the request's upstreamTime.
+type upstreamTimeContextKey struct{}
+
+// upstreamTime totals the upstream calls made while serving one request, so the access log
+// can show how much of the request was spent waiting on Open-Meteo. Calls can be made from
+// more than one goroutine, so it is safe for concurrent use.
+type upstreamTime struct {
+	calls       atomic.Int64
+	nanoseconds atomic.Int64
+}
+
+// add records one call that took duration.
+func (timing *upstreamTime) add(duration time.Duration) {
+	timing.calls.Add(1)
+	timing.nanoseconds.Add(int64(duration))
+}
 
 // NewLogger returns a JSON logger writing to output at level and above. Every record logged
 // with a context gains trace_id, span_id, and request_id when the context has them.
@@ -148,8 +166,9 @@ func (recorder *statusRecorder) Unwrap() http.ResponseWriter {
 }
 
 // AccessLog is middleware that logs one line per application request with its route pattern,
-// status, and duration. Server errors log at Error, everything else at Info. Probe and scrape
-// requests are not logged.
+// status, and duration, and the number and total duration of the upstream calls made for it.
+// Server errors log at Error, everything else at Info. Probe and scrape requests are not
+// logged.
 func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
@@ -159,6 +178,9 @@ func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 			}
 
 			startedAt := time.Now()
+			timing := &upstreamTime{}
+			request = request.WithContext(
+				context.WithValue(request.Context(), upstreamTimeContextKey{}, timing))
 			recorder := &statusRecorder{ResponseWriter: responseWriter}
 			next.ServeHTTP(recorder, request)
 
@@ -177,6 +199,9 @@ func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 				slog.String("route", request.Pattern),
 				slog.Int("status", statusCode),
 				durationMilliseconds(time.Since(startedAt)),
+				slog.Int64("upstream_calls", timing.calls.Load()),
+				slog.Float64("upstream_duration_ms", milliseconds(
+					time.Duration(timing.nanoseconds.Load()))),
 			)
 		})
 	}
@@ -190,9 +215,10 @@ type loggingTransport struct {
 
 var _ http.RoundTripper = (*loggingTransport)(nil)
 
-// NewLoggingTransport wraps next so every upstream call is logged: failures and 5xx responses
-// at Warn, everything else at Debug. The query string is left out because it repeats the
-// location already in the access log.
+// NewLoggingTransport wraps next so every upstream call is logged with its duration: failures
+// and 5xx responses at Warn, everything else at Info. Each call also counts towards the
+// upstream time of the request it serves, when AccessLog is tracking one. The query string is
+// left out because it repeats the location already in the access log.
 func NewLoggingTransport(next http.RoundTripper, logger *slog.Logger) http.RoundTripper {
 	return &loggingTransport{next: next, logger: logger}
 }
@@ -200,12 +226,16 @@ func NewLoggingTransport(next http.RoundTripper, logger *slog.Logger) http.Round
 func (transport *loggingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	startedAt := time.Now()
 	response, err := transport.next.RoundTrip(request)
+	elapsed := time.Since(startedAt)
+	if timing, found := request.Context().Value(upstreamTimeContextKey{}).(*upstreamTime); found {
+		timing.add(elapsed)
+	}
 
 	attributes := []slog.Attr{
 		slog.String("method", request.Method),
 		slog.String("host", request.URL.Host),
 		slog.String("path", request.URL.Path),
-		durationMilliseconds(time.Since(startedAt)),
+		durationMilliseconds(elapsed),
 	}
 	if err != nil {
 		transport.logger.LogAttrs(request.Context(), slog.LevelWarn, "upstream request failed",
@@ -213,7 +243,7 @@ func (transport *loggingTransport) RoundTrip(request *http.Request) (*http.Respo
 		return nil, err
 	}
 
-	level := slog.LevelDebug
+	level := slog.LevelInfo
 	if response.StatusCode >= http.StatusInternalServerError {
 		level = slog.LevelWarn
 	}
@@ -225,7 +255,12 @@ func (transport *loggingTransport) RoundTrip(request *http.Request) (*http.Respo
 // durationMilliseconds logs a duration as fractional milliseconds. slog's JSON handler would
 // otherwise write integer nanoseconds, which are hard to read.
 func durationMilliseconds(duration time.Duration) slog.Attr {
-	return slog.Float64("duration_ms", float64(duration)/float64(time.Millisecond))
+	return slog.Float64("duration_ms", milliseconds(duration))
+}
+
+// milliseconds converts duration to fractional milliseconds.
+func milliseconds(duration time.Duration) float64 {
+	return float64(duration) / float64(time.Millisecond)
 }
 
 // truncate shortens value to at most maxBytes bytes plus truncationMarker. A rune cut in half

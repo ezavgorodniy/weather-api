@@ -16,6 +16,9 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	mysqlcontainer "github.com/testcontainers/testcontainers-go/modules/mysql"
 	"go.opentelemetry.io/otel/metric/noop"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -59,11 +62,12 @@ func TestImageMatchesCompose(t *testing.T) {
 func TestEntriesAreStoredInMySQL(t *testing.T) {
 	config := startMySQL(t)
 	ctx := context.Background()
+	spanRecorder := tracetest.NewSpanRecorder()
 
 	database, closeDatabase, err := Open(ctx, OpenOptions{
 		Config:             config,
 		MaxOpenConnections: 2,
-		TracerProvider:     tracenoop.NewTracerProvider(),
+		TracerProvider:     sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder)),
 		MeterProvider:      noop.NewMeterProvider(),
 	})
 	if err != nil {
@@ -93,8 +97,24 @@ func TestEntriesAreStoredInMySQL(t *testing.T) {
 		Duration:      2500 * time.Microsecond,
 		ResponseBody:  []byte(`{"error":{"code":"location_not_found"}}`),
 	}.bounded()
-	if err := NewMySQLStore(NewQueries(database)).Insert(ctx, entry); err != nil {
+	traceID, _ := trace.TraceIDFromHex(entry.TraceID)
+	spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+	requestSpan := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID, SpanID: spanID, TraceFlags: trace.FlagsSampled,
+	})
+	insertContext := trace.ContextWithSpanContext(ctx, requestSpan)
+	if err := NewMySQLStore(NewQueries(database)).Insert(insertContext, entry); err != nil {
 		t.Fatalf("Insert() error = %v", err)
+	}
+	// The insert's spans join the request's trace, so a trace shows the database time.
+	var insertSpans []string
+	for _, span := range spanRecorder.Ended() {
+		if span.Parent().SpanID() == spanID && span.SpanContext().TraceID() == traceID {
+			insertSpans = append(insertSpans, span.Name())
+		}
+	}
+	if len(insertSpans) == 0 {
+		t.Errorf("no database span joined the request's trace; spans = %v", spanRecorder.Ended())
 	}
 
 	var stored struct {

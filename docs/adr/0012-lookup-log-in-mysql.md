@@ -37,6 +37,9 @@ How it works:
   each within `LOOKUP_LOG_WRITE_TIMEOUT`. A full queue drops new entries rather than delaying
   requests. Results are counted in `weather_lookup_log_entries_total{result}` as `written`,
   `failed`, or `dropped`.
+- Each write runs in the trace of the request it records, as a child of its server span, so
+  its otelsql spans and its `lookup log written` line, with the insert's duration, share the
+  request's `trace_id`. The write has its own deadline, because the request's has passed.
 - Before the insert, text is made valid UTF-8 and cut to its column length, and a body that is
   not JSON or exceeds 16 KiB is replaced by a short note. The `JSON` column stores bodies
   normalized, with MySQL's own spacing and key order.
