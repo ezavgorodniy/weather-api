@@ -38,15 +38,21 @@ make e2e                               # end-to-end suite against a stub Open-Me
 make e2e-live                          # end-to-end suite against the real Open-Meteo
 ```
 
-To log every lookup response to MySQL, start the database from `compose.yaml` and point the
-service at it; the table is created at startup:
+`make run` does not log lookups. To log every lookup response to MySQL, use `make run-mysql`
+instead: it starts MySQL 8.4 from `compose.yaml` on `127.0.0.1:13306`, with the local-only
+user and password `weather`, and runs the service against it. The table is created at
+startup. In a second terminal:
 
 ```shell
-docker compose up -d --wait mysql      # MySQL 8.4 on 127.0.0.1:13306
-MYSQL_DSN='weather:weather@tcp(127.0.0.1:13306)/weather' make run
-docker compose exec mysql mysql -uweather -pweather weather \
-  -e 'SELECT requested_at, location_query, status_code FROM weather_lookups'
+make run-mysql                         # MySQL, then the service on :8080 logging to it
+curl -s localhost:8080/weather/London  # a lookup to log
+make mysql-lookups                     # the 20 most recent logged lookups
+make mysql-down                        # stop MySQL and delete its data
 ```
+
+Set `MYSQL_PORT` if port 13306 is taken, such as `make run-mysql MYSQL_PORT=23306`. To run the
+service against another MySQL, set `MYSQL_DSN` yourself; `make mysql-up` starts only the
+database.
 
 To run it in a container instead, with Docker:
 

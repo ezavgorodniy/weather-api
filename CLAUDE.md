@@ -85,7 +85,8 @@ Without the plugin, follow [Effective Go](https://go.dev/doc/effective_go) and
 - `make run`: run locally on `:8080`.
 - `make cover`: coverage gate only (`scripts/coverage.sh`), unit and integration tests. It
   needs Docker, because the integration tests start MySQL through testcontainers.
-- `docker compose up -d --wait mysql`: a local MySQL for `MYSQL_DSN`.
+- `make run-mysql`: start the local MySQL and run the service logging lookups to it;
+  `make mysql-lookups` shows them, `make mysql-down` removes the database.
 - `make e2e` / `make e2e-live`: end-to-end suite against the stub or the real Open-Meteo.
 - `make docker-build` / `make docker-run` / `make e2e-docker`: build, run, and end-to-end test
   the container image.

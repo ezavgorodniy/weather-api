@@ -203,3 +203,18 @@ Date: 2026-12-30
 Date: 2026-12-30
 
 > I fixed Docker please try again
+
+## Prompt 12: one command for a local database
+
+Date: 2026-12-30
+
+> Help to troubleshoot - I ran the application with "make run" in one terminal, I'm able to get the weather and see the logs output in console. Although I'm not able to start the application reading the documentation because of those
+>
+> ```text
+> Yevhen.Zavhorodnii@LNEFQQJMWL95W weather-api % docker compose exec mysql mysql -uweather -pweather weather  -e 'SELECT requested_at, location_query, status_code FROM weather_lookups'
+> service "mysql" is not running
+> Yevhen.Zavhorodnii@LNEFQQJMWL95W weather-api % docker compose up -d --wait mysql MYSQL_DSN='weather:weather@tcp(127.0.0.1:13306)/weather' make run
+> no such service: MYSQL_DSN=weather:weather@tcp(127.0.0.1:13306)/weather
+> ```
+>
+> Also for simplicity I'd prefer to have some make command to start local database or simply have one make command which is starting locally database with some simple password to be able to run the solution locally

@@ -1,13 +1,31 @@
 BINARY := bin/weather-api
 IMAGE  := weather-api:local
 
-.PHONY: build run docker-build docker-run e2e-docker generate generate-check fmt fmt-check vet lint vuln test cover e2e e2e-live check clean
+.PHONY: build run run-mysql mysql-up mysql-down mysql-lookups docker-build docker-run e2e-docker generate generate-check fmt fmt-check vet lint vuln test cover e2e e2e-live check clean
 
 build: ## Build the service binary into bin/
 	go build -trimpath -o $(BINARY) ./cmd/weather-api
 
-run: ## Run the service locally on :8080
+run: ## Run the service locally on :8080, without the lookup log
 	go run ./cmd/weather-api
+
+# The local MySQL from compose.yaml. Its credentials are for local development only.
+export MYSQL_PORT ?= 13306
+LOCAL_MYSQL_DSN := weather:weather@tcp(127.0.0.1:$(MYSQL_PORT))/weather
+
+run-mysql: mysql-up ## Start the local MySQL, then run the service logging lookups to it
+	MYSQL_DSN='$(LOCAL_MYSQL_DSN)' go run ./cmd/weather-api
+
+mysql-up: ## Start the local MySQL on 127.0.0.1:$(MYSQL_PORT) and wait until it is healthy
+	docker compose up --detach --wait mysql
+
+mysql-down: ## Stop the local MySQL and delete its data
+	docker compose down --volumes
+
+# MYSQL_PWD keeps the password off the command line, so the client does not warn about it.
+mysql-lookups: ## Show the 20 most recent logged lookups
+	docker compose exec -e MYSQL_PWD=weather mysql mysql --user=weather --table weather --execute \
+		'SELECT requested_at, location_query, status_code, duration_ms FROM weather_lookups ORDER BY id DESC LIMIT 20'
 
 docker-build: ## Build the container image
 	docker build -t $(IMAGE) .
