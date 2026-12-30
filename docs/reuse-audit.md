@@ -1,0 +1,47 @@
+---
+type: reference
+audience: [reviewers, developers]
+---
+
+# Build-or-reuse audit
+
+Each hand-written component, the existing solutions checked against it, and the decision.
+Figures were read from GitHub and the Go module proxy on 2026-12-30: stars, latest version,
+last push, and licence. Decisions that change the code are recorded in the commit that makes
+the change.
+
+## Already reused
+
+These come from established projects and were not reimplemented:
+
+| Concern | Library |
+|---|---|
+| Metrics and traces, HTTP instrumentation | OpenTelemetry Go and `otelhttp` |
+| Prometheus exposition, runtime collectors | `prometheus/client_golang` |
+| HTTP server and models from the spec | `oapi-codegen` with `oapi-codegen/runtime` |
+| Contract tests against the spec | `getkin/kin-openapi` |
+| API documentation UI | Swagger UI (`swagger-ui-dist`) |
+| Structured logging, HTML templating, routing | Go standard library: `log/slog`, `html/template`, `net/http` |
+
+## Hand-written components
+
+| Component | Size | Existing solutions checked | Decision |
+|---|---|---|---|
+| Open-Meteo client, `internal/provider/openmeteo` | 218 lines | No official Go SDK: [open-meteo/sdk](https://github.com/open-meteo/sdk) covers C#, Java, Kotlin, Python, Swift, and TypeScript. [HectorMalot/omgo](https://github.com/HectorMalot/omgo): 46 stars, v0.2.1, MIT. Others have under 10 stars | **Keep.** omgo has no geocoding, reads bodies with an unbounded `io.ReadAll`, which would undo the 1 MiB cap, and its errors do not map to the timeout and unavailable classes the API needs |
+| Retrying transport, `internal/retry` | 120 lines | [failsafe-go](https://github.com/failsafe-go/failsafe-go): 2,280 stars, v0.9.9 (2026-12-21), MIT, `http.RoundTripper` integration, retry with backoff and jitter, retry listeners, per-attempt timeouts, circuit breaker, bounded drain of failed bodies. [hashicorp/go-retryablehttp](https://github.com/hashicorp/go-retryablehttp): 2,366 stars, v0.7.8, MPL-2.0, its own client type. [avast/retry-go](https://github.com/avast/retry-go) and [cenkalti/backoff](https://github.com/cenkalti/backoff): generic retry loops without HTTP semantics | **Replace with failsafe-go (recommended).** It covers everything `internal/retry` does and adds the circuit breaker from the TODO. Its HTTP default retries `429` and honours `Retry-After`; the policy is configured to keep the ADR 0003 behaviour |
+| Dependency health checker, `internal/health` | 115 lines | [alexliesenfeld/health](https://github.com/alexliesenfeld/health): 833 stars, v0.8.1 (2025-06-21), MIT, periodic checks, `MaxContiguousFails`, status listeners, per-check timeouts, only testify as a dependency. [hellofresh/health-go](https://github.com/hellofresh/health-go): 588 stars, v5.5.5, Apache-2.0, checks run on request. [heptiolabs/healthcheck](https://github.com/heptiolabs/healthcheck): archived | **Close call.** alexliesenfeld/health matches every feature, but has had no release for 18 months and is pre-1.0; the hand-written checker is small and fully tested |
+| Configuration loading, `internal/config` | 310 lines | [caarlos0/env](https://github.com/caarlos0/env): 6,378 stars, v11.4.2 (2026-11-02), MIT, no dependencies, struct tags with defaults, durations and `encoding.TextUnmarshaler` types such as `slog.Level`, an injectable environment map, all errors reported at once. [sethvargo/go-envconfig](https://github.com/sethvargo/go-envconfig): 1,239 stars, v2.0.0, Apache-2.0. [kelseyhightower/envconfig](https://github.com/kelseyhightower/envconfig): no release since v1.4.0 in 2019. [knadh/koanf](https://github.com/knadh/koanf), Viper: more than the service needs | **Replace parsing with caarlos0/env (recommended).** About two thirds of the code is parsing that the library does; the cross-field rules, such as budgets fitting the write timeout, stay as validation after parsing |
+| Running two listeners together, `serveAll` in `internal/app` | 20 lines | [golang.org/x/sync/errgroup](https://pkg.go.dev/golang.org/x/sync/errgroup): maintained by the Go team, already in the module graph. [oklog/run](https://github.com/oklog/run): 1,723 stars | **Replace with errgroup (recommended).** `errgroup.WithContext` is the idiomatic form of "run these, stop all when one fails" |
+| Swagger UI assets from a CDN, ADR 0006 | 56 lines | [swaggest/swgui](https://github.com/swaggest/swgui): 86 stars, embeds Swagger UI 5.32.8 gzip-compressed, but its page uses inline scripts the CSP forbids and its exported assets lack the stylesheet. [swaggo/files](https://github.com/swaggo/files): 42 stars, embeds Swagger UI 5.18.2, two years old | **Vendor the official `swagger-ui-dist` release with `go:embed` (recommended).** This reuses Swagger UI itself, removes the CDN dependency, keeps the CSP, and costs about 2 MB in the binary |
+| Trace-correlating log handler, `internal/observability/logging.go` | 25 lines | [remychantenay/slog-otel](https://github.com/remychantenay/slog-otel): 140 stars, adds trace and span IDs. The OpenTelemetry `otelslog` bridge sends logs to an OpenTelemetry pipeline, a different purpose | **Keep.** The handler also adds the request ID; a dependency would replace 25 lines |
+| Request ID, access log, recovery, security headers | 115 lines | [go-chi/chi](https://github.com/go-chi/chi) middleware: `RequestID` accepts any incoming value unvalidated, and `Recoverer` writes plain text outside slog. [go-chi/httplog](https://github.com/go-chi/httplog): 321 stars, slog access logs. [unrolled/secure](https://github.com/unrolled/secure): 2,363 stars, security headers | **Keep.** The chi versions would undo the request-ID validation from the security review; httplog and secure each replace about 20 lines and would still need the route, truncation, and probe-skipping behaviour |
+| WMO weather code descriptions, `internal/weather/codes.go` | 63 lines | Only as part of omgo | **Keep.** Not worth a client dependency |
+| Container `healthcheck` subcommand, `internal/app/execute.go` | 67 lines | Distroless has no shell or curl; the common practice is a subcommand in the binary | **Keep** |
+
+## How to repeat this audit
+
+Before building a component, check in this order: the Go standard library, `golang.org/x`,
+the vendor's own SDK, then established libraries. For each candidate, record its maintenance
+(latest release and push), licence, dependencies, and fit with the service's constraints:
+bounded inputs, typed errors, injected dependencies for testing, and OpenTelemetry
+instrumentation. Add the component and decision to the table above.

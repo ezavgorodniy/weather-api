@@ -125,3 +125,9 @@ Clarifications:
 | Question | Answer |
 |---|---|
 | Which default should the service use for a separate admin port? | Opt-in admin port (Recommended): with `ADMIN_HTTP_ADDRESS` unset, everything stays on `:8080` so reviewers find `/metrics` where they expect it; when set, `/metrics` and the probes move there and `:8080` serves only the API and Swagger. The README and `docs/security.md` say to set it in production. |
+
+## Prompt 5: reuse before building
+
+Date: 2026-12-30
+
+> During the implementation have you considered to use 3rd party libraries? For example: for the client - is it not something someone else already implemented. Go through the code and try to find analogues of someone implemented this before use which we can reuse before we move for the next stage. Add this as CLAUDE.md rule to always look for someone tried to solve our problem before jump into implementation and make conscious decision based on what is already implemented

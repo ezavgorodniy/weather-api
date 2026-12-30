@@ -49,6 +49,12 @@ failure handling, and operational practice. The assignment text is in `docs/assi
     error text. Database access uses bound parameters only; follow the rules in
     `docs/security.md` before adding any storage.
 
+14. **Reuse before building.** Before implementing any component, look for who has solved the
+    problem already: the Go standard library, `golang.org/x`, the vendor's SDK, then
+    established libraries. Compare maintenance, licence, dependencies, and fit with these
+    rules (bounded input, typed errors, injectable dependencies, instrumentation), and build
+    only when nothing fits. Record the candidates and the decision in `docs/reuse-audit.md`.
+
 ## Skills setup (local only)
 
 The `tm` plugin comes from an internal marketplace and is enabled in

@@ -85,6 +85,7 @@ Settings are environment variables:
 - [API reference](api/openapi.yaml): the OpenAPI specification. With the service running, browse
   it at <http://localhost:8080/swagger/>; the document itself is at `/swagger/v1/openapi.yaml`.
 - [Observability reference](docs/observability.md): metrics, logs, traces, and health endpoints.
+- [Build-or-reuse audit](docs/reuse-audit.md): which components use existing libraries, and why the rest are hand-written.
 - [Security reference](docs/security.md): controls, open risks, and rules for the database phase.
 - [ADR 0001: weather provider](docs/adr/0001-weather-provider.md): why Open-Meteo.
 - [ADR 0002: instrumentation](docs/adr/0002-instrumentation.md): why OpenTelemetry with a Prometheus exporter.
