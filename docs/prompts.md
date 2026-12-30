@@ -1,61 +1,90 @@
-Prompt log for the weather-api take-home.
-Every prompt given to the AI assistant (Claude Code) is appended here verbatim, in order.
+---
+type: reference
+audience: [reviewers]
+---
 
-================================================================================
-Prompt 1 — 2026-12-29
-================================================================================
-Let's start building.
+# Prompt log
 
-Requirements:
-1. API supposed to be implemented on Go programming language.
-2. Every Prompt required to be saved in docs/prompts.txt.
-3. CLAUDE.md suppose to have those rules.
-4. Use skills for go coding standards.
-5. Every step shall be commited to Git repo.
-6. I'm choosing to implement weather API.
-7. Code supposed to be 100% covered with unit tests and follow SOLID principles
-8. Extra features like throttling requests is not supposed to be in an initial implementation
-9. At each phase code supposed to be working
-10. Add GitHub actions to run auto tests at CI/CD
-11. Ensure e2e testing is also implemented and can be run as a script locally and if possible shall be implemented for GitHub actions
+Every prompt given to the AI assistant, Claude Code, in order and verbatim. Answers to the
+assistant's clarifying questions follow the prompt that raised them.
 
-Steps I see so far required to be done:
+The log started as `docs/prompts.txt`, which prompt 1 refers to; it moved to Markdown at
+prompt 3.
 
-1. Create CLAUDE.md rules
-2. Install and use locally skills for documentation writing and for Go best practices
-3. Update README.md file to reflecting the actual state of the solution
-4. Create basic Go API web application
-5. Ensure this machine is using the latest Go installed
-6. Find from which API can we fetch weather
-7. Implement first basic version of application which is able to fetch the weather from free API
-8. Search what is the current modern best way in Go to instrument the API calls and have health/metrics endpoints, and add it
-9. Add solution for logging
-10. Implement DOCKER file from where it's possible to run
-11. Add GitHub actions with automated tests
+## Prompt 1: requirements and build plan
 
---- Clarifications answered during planning ---
-Q: Which free weather API should the service call?
-A: Open-Meteo (Recommended)
-Q: How should the project 'install skills locally'?
-A: Local-only enable (Recommended) — enable the tm plugin in .claude/settings.local.json (gitignored).
+Date: 2026-12-29
 
-================================================================================
-Prompt 2 — 2026-12-29
-================================================================================
-At which phase have you stopped when connectivity lost?
+> Let's start building.
+>
+> Requirements:
+> 1. API supposed to be implemented on Go programming language.
+> 2. Every Prompt required to be saved in docs/prompts.txt.
+> 3. CLAUDE.md suppose to have those rules.
+> 4. Use skills for go coding standards.
+> 5. Every step shall be commited to Git repo.
+> 6. I'm choosing to implement weather API.
+> 7. Code supposed to be 100% covered with unit tests and follow SOLID principles
+> 8. Extra features like throttling requests is not supposed to be in an initial implementation
+> 9. At each phase code supposed to be working
+> 10. Add GitHub actions to run auto tests at CI/CD
+> 11. Ensure e2e testing is also implemented and can be run as a script locally and if possible shall be implemented for GitHub actions
+>
+> Steps I see so far required to be done:
+>
+> 1. Create CLAUDE.md rules
+> 2. Install and use locally skills for documentation writing and for Go best practices
+> 3. Update README.md file to reflecting the actual state of the solution
+> 4. Create basic Go API web application
+> 5. Ensure this machine is using the latest Go installed
+> 6. Find from which API can we fetch weather
+> 7. Implement first basic version of application which is able to fetch the weather from free API
+> 8. Search what is the current modern best way in Go to instrument the API calls and have health/metrics endpoints, and add it
+> 9. Add solution for logging
+> 10. Implement DOCKER file from where it's possible to run
+> 11. Add GitHub actions with automated tests
 
-Review comments so far:
+Clarifications:
 
-1. In 0002-instrumentation.md
-> Liveness (`/health`) checks nothing external.
-That's not correct - health endpoint supposed to check the connectivity with external API, if external API is unhealthy our service will be unhealthy as well
+| Question | Answer |
+|---|---|
+| Which free weather API should the service call? | Open-Meteo (Recommended) |
+| How should the project "install skills locally"? | Local-only enable (Recommended): enable the tm plugin in `.claude/settings.local.json`, which is gitignored |
 
-2. api.md - that would be better to use some solution (I forgot how it called, but when you are exposing some HTML with API description - I don't know what is used in Go but in C# it was Swagger which is allowing not just document API for people who is implementing it but also document API for end users and it's based on the code which is reducing the possibility to have obsolete documentation)
+## Prompt 2: first review
 
-3. In the implementation it's better to add retry logic for use cases when external API is temporarily unavailable
+Date: 2026-12-29
 
---- Clarifications answered ---
-Q: How should /health include Open-Meteo?
-A: Split: /health deep, /livez shallow (Recommended) — /health checks Open-Meteo via a cached background probe and returns 503 when it is down; /ready follows /health; /livez stays process-only for Docker/Kubernetes liveness.
-Q: Which OpenAPI (Swagger) approach for generated, browsable API docs?
-A: oapi-codegen, spec-first (Recommended) — openapi.yaml is the source of truth, a strict net/http server interface is generated, Swagger UI served at /docs; generated code excluded from the coverage gate.
+> At which phase have you stopped when connectivity lost?
+>
+> Review comments so far:
+>
+> 1. In 0002-instrumentation.md
+> > Liveness (`/health`) checks nothing external.
+>
+> That's not correct - health endpoint supposed to check the connectivity with external API, if external API is unhealthy our service will be unhealthy as well
+>
+> 2. api.md - that would be better to use some solution (I forgot how it called, but when you are exposing some HTML with API description - I don't know what is used in Go but in C# it was Swagger which is allowing not just document API for people who is implementing it but also document API for end users and it's based on the code which is reducing the possibility to have obsolete documentation)
+>
+> 3. In the implementation it's better to add retry logic for use cases when external API is temporarily unavailable
+
+Clarifications:
+
+| Question | Answer |
+|---|---|
+| How should `/health` include Open-Meteo? | Split: `/health` deep, `/livez` shallow (Recommended). `/health` checks Open-Meteo through a cached background probe and returns 503 when it is down; `/ready` follows `/health`; `/livez` stays process-only for Docker and Kubernetes liveness. |
+| Which OpenAPI (Swagger) approach for generated, browsable API docs? | oapi-codegen, spec-first (Recommended). `openapi.yaml` is the source of truth, a strict `net/http` server interface is generated, and Swagger UI is served; generated code is excluded from the coverage gate. |
+
+## Prompt 3: second review, before caching and database logging
+
+Date: 2026-12-30
+
+> Before jumping into implementation of caching and logging responses to MySQL I'd like to review and adjust the solution
+>
+> 1. http://localhost:8080/docs looks a bit weird and smell a bit. Nobody won't take a look at it. As far as I know - there is a naming convention for API like this. Please investigate and add
+> 2. Fetching Swagger UI from CDN is adding another dependency and require adr for reviewers. I'm accepting this for the demo purposes to speed up an implementaiton although this has to be written down
+> 3. For better robustness I'd suggest to have a backup mechanism to call another weather API, please add some TODO section in README with adding this.
+> 4. In e2e_test.go this test TestSpecificationAndDocumentationAreServed supposed to be 2 tests
+> 5. I have security concerns about the codebase - have this been checked up for potential injections (especially given that we're going to log some of data into database in the next phases) and other potential issues.
+> 6. In docs.go having constant string documentationPage with hard coded HTML for documentation smell for me. Is it following Go standards? I believe some easy engine supposed to be used for it.
+> 7. Logging all of my prompts to docs/prompts.txt was a bit of mistake, please rename wisely (fixing all of references) it to md and follow markup style please
