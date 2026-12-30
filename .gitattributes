@@ -1,0 +1,3 @@
+# Vendored Swagger UI release, replaced only by scripts/vendor-swagger-ui.sh. Minified, so
+# diffs are not useful, and it should not count toward the repository's languages.
+internal/httpapi/static/swagger-ui/** linguist-vendored -diff

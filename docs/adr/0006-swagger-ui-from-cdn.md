@@ -5,8 +5,9 @@ audience: [reviewers, developers]
 
 # ADR 0006: Serve Swagger UI under /swagger, loading its assets from a CDN
 
-Status: accepted for the demonstration; to be revisited before production use. Supersedes the
-documentation paths in [ADR 0005](0005-openapi-spec-first.md).
+Status: accepted for the demonstration. Supersedes the documentation paths in
+[ADR 0005](0005-openapi-spec-first.md). The CDN loading is superseded by
+[ADR 0008](0008-vendored-swagger-ui.md); the paths remain.
 
 ## Context
 

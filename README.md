@@ -92,7 +92,8 @@ Settings are environment variables:
 - [ADR 0003: upstream retries](docs/adr/0003-upstream-retries.md): which failures are retried, and how often.
 - [ADR 0004: health checks](docs/adr/0004-health-checks.md): what `/livez`, `/health`, and `/ready` each check.
 - [ADR 0005: OpenAPI spec-first](docs/adr/0005-openapi-spec-first.md): why the server is generated from the spec.
-- [ADR 0006: Swagger UI from a CDN](docs/adr/0006-swagger-ui-from-cdn.md): the `/swagger` paths, and the CDN dependency accepted for the demonstration.
+- [ADR 0006: Swagger UI from a CDN](docs/adr/0006-swagger-ui-from-cdn.md): the `/swagger` paths, and the CDN dependency first accepted for the demonstration.
+- [ADR 0008: vendored Swagger UI](docs/adr/0008-vendored-swagger-ui.md): why Swagger UI now ships inside the binary.
 - [ADR 0007: untrusted input](docs/adr/0007-untrusted-input-and-third-parties.md): validation, limits, and what is shared with third parties.
 - [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.
@@ -134,8 +135,6 @@ Planned work, in rough order:
   and let caching keep outbound calls inside the vendor's quota.
 - **Circuit breaker.** Stop calling an upstream that is failing, instead of retrying every
   request against it ([ADR 0003](docs/adr/0003-upstream-retries.md)).
-- **Self-hosted Swagger UI.** Embed the Swagger UI assets instead of loading them from a CDN
-  ([ADR 0006](docs/adr/0006-swagger-ui-from-cdn.md)).
 
 ### Optimisation
 

@@ -21,6 +21,7 @@ const (
 	pathDocumentation = "/swagger/"
 	pathSpecification = "/swagger/v1/openapi.yaml"
 	pathInitializer   = "/swagger/swagger-initializer.js"
+	pathAssets        = "/swagger/assets/v" + swaggerUIVersion
 )
 
 // Routes outside the OpenAPI specification. The specified routes, such as
@@ -31,6 +32,8 @@ const (
 	RouteDocumentation      = "GET " + pathDocumentation + "{$}"
 	RouteDocumentationIndex = "GET " + pathDocumentation + "index.html"
 	RouteInitializer        = "GET " + pathInitializer
+	// RouteAssets matches one file name, so the directory itself is never listed.
+	RouteAssets = "GET " + pathAssets + "/{file}"
 	// RouteDocumentationBare redirects /swagger to /swagger/, the address people type.
 	RouteDocumentationBare = "GET /swagger"
 )
@@ -102,6 +105,7 @@ func NewRouter(dependencies Dependencies) *http.ServeMux {
 	router.Handle(RouteMetrics, dependencies.MetricsHandler)
 	router.HandleFunc(RouteSpecification, serveSpecification)
 	router.HandleFunc(RouteInitializer, serveSwaggerInitializer)
+	router.Handle(RouteAssets, newSwaggerUIAssetHandler())
 	documentation := &documentationHandler{
 		template:           swaggerUITemplate,
 		page:               documentationPage(),

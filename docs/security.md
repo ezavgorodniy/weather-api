@@ -23,6 +23,8 @@ The code is checked in these ways:
   chain, container, and CI risks. Its findings are fixed or listed under open risks below.
 - The Swagger UI Content Security Policy is checked in headless Chrome: the page renders with
   no violations, and a stricter policy makes it fail with a logged violation.
+- Vendored Swagger UI is accepted only if the npm tarball matches the registry's integrity
+  hash, and a test checks the embedded files against the hashes the page pins.
 
 ## Controls
 
@@ -37,8 +39,8 @@ The code is checked in these ways:
 | Slow clients | Read-header, read, write, and idle timeouts on the server | `internal/app/server.go` |
 | Internal details in responses | Fixed error messages; `/health` returns statuses only; stack traces are logged, not returned | `internal/httpapi` |
 | A panic corrupting a response | Before the response starts, the client gets a JSON 500; after it starts, the connection is aborted rather than a partial body completed | `internal/httpapi/recover.go` |
-| Data sent to third parties | No trace context or baggage sent to Open-Meteo; no referrer sent from the documentation page | `internal/observability/telemetry.go`, `internal/httpapi/headers.go` |
-| Browser attacks on the documentation page | `html/template` escaping, a CSP that forbids inline scripts, pinned assets with Subresource Integrity, `nosniff`, `frame-ancestors 'none'` | `internal/httpapi/docs.go`, `internal/httpapi/headers.go` |
+| Data sent to third parties | No trace context or baggage sent to Open-Meteo; Swagger UI is served from the binary, so the documentation page contacts no third party | `internal/observability/telemetry.go`, `internal/httpapi/headers.go` |
+| Browser attacks on the documentation page | `html/template` escaping, a CSP allowing only this origin and no inline scripts, vendored assets checked against Subresource Integrity hashes, `nosniff`, `frame-ancestors 'none'` | `internal/httpapi/docs.go`, `internal/httpapi/headers.go` |
 | Container compromise | Static binary on distroless, non-root user, base images pinned by digest, allowlisted build context; run with a read-only root filesystem, no capabilities, and `no-new-privileges` | `Dockerfile`, `.dockerignore`, `Makefile` |
 | CI compromise | Read-only token not persisted, actions pinned to SHAs, `pull_request` rather than `pull_request_target` | `.github/workflows/ci.yml` |
 
@@ -50,7 +52,6 @@ These risks are known and not yet fixed:
 |---|---|---|
 | Any client can exhaust the Open-Meteo quota: every distinct location is a new upstream call, and when the vendor starts refusing, health probes fail and every replica becomes unready | Client rate limiting belongs at the edge, in the gateway or ingress, not in the service; caching and treating a vendor `429` as degraded reduce the exposure inside it | [README TODO](../README.md#todo) |
 | By default `/metrics` and the probes share the API's listener, exposing the Go version, upstream hosts, and dependency state | Reviewers expect `/metrics` on the API port. Setting `ADMIN_HTTP_ADDRESS` moves them to a separate listener; do so in production and keep that port private | [README configuration](../README.md#getting-started) |
-| The documentation page depends on jsDelivr | Accepted for the demonstration | [ADR 0006](adr/0006-swagger-ui-from-cdn.md) |
 
 ## Rules for the database phase
 

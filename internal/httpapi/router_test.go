@@ -3,6 +3,8 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -508,5 +510,53 @@ func TestSecurityHeadersAreSetAndReplaceable(t *testing.T) {
 	if policy := serve(handler, http.MethodGet, "/page").Header().Get(
 		"Content-Security-Policy"); policy != "default-src 'self'" {
 		t.Errorf("handler policy = %q, want the handler's own policy to win", policy)
+	}
+}
+
+func TestVendoredSwaggerUIMatchesPinnedIntegrity(t *testing.T) {
+	page := documentationPage()
+	pinned := map[string]string{
+		"static/swagger-ui/swagger-ui.css":       page.StylesheetIntegrity,
+		"static/swagger-ui/swagger-ui-bundle.js": page.ScriptIntegrity,
+	}
+	for path, wantIntegrity := range pinned {
+		content, err := swaggerUIFiles.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		digest := sha512.Sum384(content)
+		gotIntegrity := "sha384-" + base64.StdEncoding.EncodeToString(digest[:])
+		if gotIntegrity != wantIntegrity {
+			t.Errorf("%s has integrity %s, but docs.go pins %s; rerun "+
+				"scripts/vendor-swagger-ui.sh and copy its hashes", path, gotIntegrity, wantIntegrity)
+		}
+	}
+
+	version, err := swaggerUIFiles.ReadFile("static/swagger-ui/VERSION")
+	if err != nil || strings.TrimSpace(string(version)) != swaggerUIVersion {
+		t.Errorf("VERSION = %q, %v; want %s", version, err, swaggerUIVersion)
+	}
+}
+
+func TestSwaggerUIAssetsAreServedAndCached(t *testing.T) {
+	router := testRouter(&fakeWeatherLooker{})
+	assets := map[string]string{
+		"swagger-ui-bundle.js": "text/javascript; charset=utf-8",
+		"swagger-ui.css":       "text/css; charset=utf-8",
+	}
+	for file, wantContentType := range assets {
+		responseRecorder := serve(router, http.MethodGet, pathAssets+"/"+file)
+		if responseRecorder.Code != http.StatusOK ||
+			responseRecorder.Header().Get("Content-Type") != wantContentType ||
+			responseRecorder.Header().Get("Cache-Control") != assetCacheControl {
+			t.Errorf("GET %s = %d %q %q, want 200 %q, cached", file, responseRecorder.Code,
+				responseRecorder.Header().Get("Content-Type"),
+				responseRecorder.Header().Get("Cache-Control"), wantContentType)
+		}
+	}
+	for _, target := range []string{pathAssets + "/", pathAssets + "/missing.js"} {
+		if code := serve(router, http.MethodGet, target).Code; code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", target, code)
+		}
 	}
 }

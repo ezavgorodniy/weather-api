@@ -6,12 +6,12 @@ import "net/http"
 // run, or be framed; the documentation page relaxes the policy for its own assets.
 const (
 	apiContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'"
-	// documentationContentSecurityPolicy lets Swagger UI load its pinned assets from the CDN
-	// and fetch the specification and try requests against this origin. Inline scripts stay
-	// forbidden; the initializer is a file for that reason.
+	// documentationContentSecurityPolicy lets Swagger UI load its assets from this service,
+	// fetch the specification, and try requests against this origin. Nothing else may load,
+	// and inline scripts stay forbidden; the initializer is a file for that reason.
 	documentationContentSecurityPolicy = "default-src 'none'; " +
-		"script-src 'self' https://cdn.jsdelivr.net; " +
-		"style-src https://cdn.jsdelivr.net; " +
+		"script-src 'self'; " +
+		"style-src 'self'; " +
 		"img-src 'self' data:; " +
 		"connect-src 'self'; " +
 		"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
