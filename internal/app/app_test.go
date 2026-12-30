@@ -188,6 +188,10 @@ func listeningRecord(logOutput string) (listeningRecordFields, bool) {
 // stop cancels the service and returns the error run produced.
 func (service *runningService) stop(t *testing.T) error {
 	t.Helper()
+	// The test client may hold a dialed connection that never carried a request.
+	// http.Server.Shutdown waits up to five seconds for such a connection, as long as this
+	// test waits, so close it as a client leaving would.
+	http.DefaultClient.CloseIdleConnections()
 	service.cancel()
 	select {
 	case err := <-service.result:
