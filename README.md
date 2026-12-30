@@ -90,6 +90,17 @@ Settings are environment variables:
 - [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.
 
+The documentation is Markdown with relative links between notes, and each note starts with
+YAML front matter naming its [Diátaxis](https://diataxis.fr/) type and audience. It reads
+best in a tool that follows those links and understands front matter:
+
+- [Obsidian](https://obsidian.md/): open the repository folder as a vault. Front matter shows
+  as properties, links navigate between notes, and the graph view shows how the ADRs refer to
+  each other.
+- Emacs with [markdown-mode](https://jblevins.org/projects/markdown-mode/): `C-c C-o` follows
+  a link, and `markdown-live-preview-mode` renders the note.
+- GitHub, for reviewing: it renders front matter as a table and the links work in the browser.
+
 ## TODO
 
 Planned work, in rough order:
@@ -108,9 +119,12 @@ Planned work, in rough order:
   providers in order, so the HTTP layer does not change. Report which provider answered in
   logs and metrics, probe both, and become unready only when no provider is up, which also
   softens the fleet-wide outage described in [ADR 0004](docs/adr/0004-health-checks.md).
-- **Rate limiting.** Limit requests per client and in total, and treat a `429` from Open-Meteo
-  as degraded rather than down, so one client cannot exhaust the quota and take every replica
-  out of rotation.
+- **Rate limiting at the edge.** Limit requests per client and in total in front of the
+  service, in the API gateway, ingress, or WAF (for example NGINX ingress `limit-req`, Envoy's
+  rate limit filter, or a cloud WAF rule), not in the service, which stays focused on fetching
+  weather. Inside the service, only the upstream side remains: treat a `429` from Open-Meteo as
+  degraded rather than down, so a burst of traffic cannot take every replica out of rotation,
+  and let caching keep outbound calls inside the vendor's quota.
 - **Circuit breaker.** Stop calling an upstream that is failing, instead of retrying every
   request against it ([ADR 0003](docs/adr/0003-upstream-retries.md)).
 - **Admin listener.** Serve `/metrics` and the probes on a separate port that is not exposed
@@ -118,3 +132,24 @@ Planned work, in rough order:
 - **Supply chain.** Scan the container image and publish an SBOM in CI.
 - **Self-hosted Swagger UI.** Embed the Swagger UI assets instead of loading them from a CDN
   ([ADR 0006](docs/adr/0006-swagger-ui-from-cdn.md)).
+
+### Optimisation
+
+- **Benchmarks.** Add `testing.B` benchmarks for the request path: location validation, the
+  middleware chain, decoding upstream responses, and encoding replies. Run them with
+  `-benchmem`, and compare runs with
+  [benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat) in CI so a regression
+  fails a pull request.
+- **Go performance work, guided by profiles.** Expose `pprof` on the admin listener and
+  optimise what the profiles show, not what looks slow. Typical candidates: fewer allocations
+  per request (pooled buffers for JSON encoding, preallocated slices and maps, `strconv`
+  instead of `fmt`), [profile-guided optimisation](https://go.dev/doc/pgo) with a
+  `default.pgo` taken from production, `GOMEMLIMIT` set from the container memory limit, and
+  upstream connection reuse tuned from the measured request rate.
+- **Protection against harmful upstream data.** The service already caps upstream bodies at
+  1 MiB and checks geocoding results for text length and coordinate range. Add plausibility
+  ranges for the conditions (temperature, humidity from 0 to 100, wind speed and direction,
+  an observation time that is neither in the future nor stale), require a JSON content type,
+  reject text with control or bidirectional-text characters before it is returned or stored,
+  count rejected responses in a metric with an alert, and cross-check answers against the
+  fallback provider.

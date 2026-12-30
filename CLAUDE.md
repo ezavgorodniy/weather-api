@@ -29,8 +29,9 @@ failure handling, and operational practice. The assignment text is in `docs/assi
    registry, HTTP client are all injected). Two exclusions: `cmd/weather-api/main.go`, a shim
    that calls `app.Run` and `os.Exit`, and `internal/httpapi/openapi`, which oapi-codegen
    generates.
-8. **No extra features yet.** Throttling/rate limiting is out of scope for the initial
-   implementation. Add such features only when the user asks for them.
+8. **No extra features yet.** Throttling and rate limiting stay out of the service: they
+   belong at the edge, in the gateway, ingress, or WAF, so the service stays focused on
+   fetching weather. Add other features only when the user asks for them.
 9. **Always working.** Every commit builds, passes `make check`, and runs.
 10. **CI.** `.github/workflows/ci.yml` runs lint (including the generated-code check), unit
     tests with the coverage gate, and the e2e suite against the binary and the container image

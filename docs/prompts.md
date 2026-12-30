@@ -88,3 +88,34 @@ Date: 2026-12-30
 > 5. I have security concerns about the codebase - have this been checked up for potential injections (especially given that we're going to log some of data into database in the next phases) and other potential issues.
 > 6. In docs.go having constant string documentationPage with hard coded HTML for documentation smell for me. Is it following Go standards? I believe some easy engine supposed to be used for it.
 > 7. Logging all of my prompts to docs/prompts.txt was a bit of mistake, please rename wisely (fixing all of references) it to md and follow markup style please
+
+## Prompt 4: hardening, rate limiting, and optimisation TODOs
+
+Date: 2026-12-30
+
+> > - Memory: a client could push up to 1 MB of headers into every span. Headers, span values and logged paths now have size limits.
+>
+> Tell me more please
+>
+> > Still open: any anonymous client can use up the Open-Meteo quota, which then marks every replica unready. Fixing that needs rate limiting, which rule 8 keeps
+>
+> The rate limiting I believe can be done not on application level. Please add it in TODO to add rate limiting in higher level and keep the application to be focused about fetching weather
+>
+> > 5. Security: I ran an independent review plus govulncheck and fixed the findings in five commits; docs/security.md records the controls, the open risks and the database rules. There were no high-severity issues. The main fixes:
+> >    - Input: invalid UTF-8 and the invisible characters used to make text read differently (/weather/Lon%FFdon, %E2%80%AE) used to pass validation and now get a 400. They would have broken or silently truncated database inserts. Apostrophes (O'Fallon) and the invisible joiner Persian names use still pass, so the database layer must use bound parameters rather than character filtering. CLAUDE.md now makes that a rule.
+> >    - Information leaks: /health returned raw error text that contained internal URLs, which would have included an API key once one is added. It now returns status only; the details go to the logs.
+> >    - Memory: a client could push up to 1 MB of headers into every span. Headers, span values and logged paths now have size limits.
+> >    - Dependencies: govulncheck found a reachable vulnerability in golang.org/x/net. It's updated, and govulncheck and Dependabot now run in CI.
+> >    - Other hardening: upstream redirects are no longer followed, no trace data is sent to Open-Meteo, and every response carries security headers.
+>
+> This sounds like quite important fixes, please go ahead and harden the solution now where it's not hardened yet
+>
+> > https://github.com/ezavgorodniy/weather-api/commit/ea94c2917419a7ddbe051e22cf59fda97901a269
+>
+> That's definitely optimised for a Emacs/Obsidian usage which is quite popular in Ticketmaster, so please add in README.md the information on what is the best to use to read the documentation.
+>
+> Add in TODO list optimisation section:
+> - add benchmarking for functions
+> - add typical Go optimisations for a performance
+> - add some protection against 3rd party API serving harmful information
+> -
