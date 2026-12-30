@@ -24,25 +24,25 @@ const healthcheckTimeout = 3 * time.Second
 func Execute(
 	ctx context.Context,
 	arguments []string,
-	lookupEnvironment config.LookupEnvFunc,
+	environment config.Environment,
 	output io.Writer,
 ) error {
 	if len(arguments) == 0 {
-		return Run(ctx, lookupEnvironment, output)
+		return Run(ctx, environment, output)
 	}
 	if arguments[0] != commandHealthcheck {
 		return fmt.Errorf("unknown command %q; run with no arguments, or %q",
 			arguments[0], commandHealthcheck)
 	}
-	return Healthcheck(ctx, lookupEnvironment, &http.Client{Timeout: healthcheckTimeout})
+	return Healthcheck(ctx, environment, &http.Client{Timeout: healthcheckTimeout})
 }
 
 // Healthcheck returns nil when the server answers GET /livez with 200, on ADMIN_HTTP_ADDRESS
 // when it is set and HTTP_ADDRESS otherwise.
 func Healthcheck(
-	ctx context.Context, lookupEnvironment config.LookupEnvFunc, client *http.Client,
+	ctx context.Context, environment config.Environment, client *http.Client,
 ) error {
-	serviceConfig, err := config.Load(lookupEnvironment)
+	serviceConfig, err := config.Load(environment)
 	if err != nil {
 		return err
 	}

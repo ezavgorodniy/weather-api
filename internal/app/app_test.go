@@ -87,11 +87,8 @@ func (drainer *recordingDrainer) StartDraining() {
 	drainer.drained.Store(true)
 }
 
-func fakeEnvironment(values map[string]string) config.LookupEnvFunc {
-	return func(key string) (string, bool) {
-		value, found := values[key]
-		return value, found
-	}
+func fakeEnvironment(values map[string]string) config.Environment {
+	return config.Environment(values)
 }
 
 // testDependencies returns production-like dependencies that export spans to exporter.

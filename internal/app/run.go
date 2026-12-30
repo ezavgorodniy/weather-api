@@ -60,10 +60,10 @@ type runDependencies struct {
 	newInstruments  instrumentsFactory
 }
 
-// Run loads configuration through lookupEnvironment, starts the HTTP server, and blocks
+// Run loads configuration from environment, starts the HTTP server, and blocks
 // until ctx is cancelled and the server has shut down. JSON logs go to output.
-func Run(ctx context.Context, lookupEnvironment config.LookupEnvFunc, output io.Writer) error {
-	return run(ctx, lookupEnvironment, output, runDependencies{
+func Run(ctx context.Context, environment config.Environment, output io.Writer) error {
+	return run(ctx, environment, output, runDependencies{
 		metricsRegistry: prometheus.NewRegistry(),
 		newSpanExporter: newOTLPSpanExporter,
 		newInstruments:  observability.NewInstruments,
@@ -80,11 +80,11 @@ func newOTLPSpanExporter(
 
 func run(
 	ctx context.Context,
-	lookupEnvironment config.LookupEnvFunc,
+	environment config.Environment,
 	output io.Writer,
 	dependencies runDependencies,
 ) (runErr error) {
-	serviceConfig, err := config.Load(lookupEnvironment)
+	serviceConfig, err := config.Load(environment)
 	if err != nil {
 		return err
 	}

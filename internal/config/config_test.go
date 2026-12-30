@@ -1,18 +1,19 @@
 package config
 
 import (
+	"errors"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/caarlos0/env/v11"
 )
 
-// fakeEnvironment builds a LookupEnvFunc backed by a map.
-func fakeEnvironment(values map[string]string) LookupEnvFunc {
-	return func(key string) (string, bool) {
-		value, found := values[key]
-		return value, found
-	}
+// fakeEnvironment builds an Environment from values.
+func fakeEnvironment(values map[string]string) Environment {
+	return Environment(values)
 }
 
 func TestLoadAppliesDefaultsWhenEnvironmentIsEmpty(t *testing.T) {
@@ -21,27 +22,31 @@ func TestLoadAppliesDefaultsWhenEnvironmentIsEmpty(t *testing.T) {
 		t.Fatalf("Load() error = %v, want nil", err)
 	}
 
-	want := Config{
-		HTTPAddress:            DefaultHTTPAddress,
-		HTTPReadHeaderTimeout:  DefaultHTTPReadHeaderTimeout,
-		HTTPReadTimeout:        DefaultHTTPReadTimeout,
-		HTTPWriteTimeout:       DefaultHTTPWriteTimeout,
-		HTTPIdleTimeout:        DefaultHTTPIdleTimeout,
-		ShutdownTimeout:        DefaultShutdownTimeout,
-		GeocodingURL:           DefaultGeocodingURL,
-		ForecastURL:            DefaultForecastURL,
-		UpstreamTimeout:        DefaultUpstreamTimeout,
-		LogLevel:               DefaultLogLevel,
-		UpstreamAttemptTimeout: DefaultUpstreamAttemptTimeout,
-		UpstreamMaxAttempts:    DefaultUpstreamMaxAttempts,
-		UpstreamRetryBaseDelay: DefaultUpstreamRetryBaseDelay,
-		UpstreamRetryMaxDelay:  DefaultUpstreamRetryMaxDelay,
-		HealthCheckInterval:    DefaultHealthCheckInterval,
-		HealthCheckTimeout:     DefaultHealthCheckTimeout,
-		HealthCheckThreshold:   DefaultHealthCheckThreshold,
+	if loadedConfig != defaultConfig() {
+		t.Errorf("Load() = %+v, want %+v", loadedConfig, defaultConfig())
 	}
-	if loadedConfig != want {
-		t.Errorf("Load() = %+v, want %+v", loadedConfig, want)
+}
+
+// defaultConfig is the configuration with nothing set, as documented in the README.
+func defaultConfig() Config {
+	return Config{
+		HTTPAddress:            ":8080",
+		HTTPReadHeaderTimeout:  5 * time.Second,
+		HTTPReadTimeout:        10 * time.Second,
+		HTTPWriteTimeout:       15 * time.Second,
+		HTTPIdleTimeout:        60 * time.Second,
+		ShutdownTimeout:        10 * time.Second,
+		GeocodingURL:           "https://geocoding-api.open-meteo.com/v1/search",
+		ForecastURL:            "https://api.open-meteo.com/v1/forecast",
+		UpstreamTimeout:        5 * time.Second,
+		LogLevel:               slog.LevelInfo,
+		UpstreamAttemptTimeout: 2 * time.Second,
+		UpstreamMaxAttempts:    3,
+		UpstreamRetryBaseDelay: 100 * time.Millisecond,
+		UpstreamRetryMaxDelay:  time.Second,
+		HealthCheckInterval:    60 * time.Second,
+		HealthCheckTimeout:     5 * time.Second,
+		HealthCheckThreshold:   2,
 	}
 }
 
@@ -53,11 +58,8 @@ func TestLoadTreatsEmptyValuesAsUnset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v, want nil", err)
 	}
-	if loadedConfig.HTTPAddress != DefaultHTTPAddress {
-		t.Errorf("HTTPAddress = %q, want %q", loadedConfig.HTTPAddress, DefaultHTTPAddress)
-	}
-	if loadedConfig.ShutdownTimeout != DefaultShutdownTimeout {
-		t.Errorf("ShutdownTimeout = %s, want %s", loadedConfig.ShutdownTimeout, DefaultShutdownTimeout)
+	if loadedConfig != defaultConfig() {
+		t.Errorf("Load() = %+v, want the defaults %+v", loadedConfig, defaultConfig())
 	}
 }
 
@@ -138,10 +140,10 @@ func TestLoadRejectsInvalidDurations(t *testing.T) {
 	}
 }
 
-func TestLoadReportsAllInvalidValuesAtOnce(t *testing.T) {
+func TestLoadReportsAllMalformedValuesAtOnce(t *testing.T) {
 	_, err := Load(fakeEnvironment(map[string]string{
 		EnvHTTPReadTimeout:  "bad",
-		EnvHTTPWriteTimeout: "-5s",
+		EnvHTTPWriteTimeout: "worse",
 	}))
 	if err == nil {
 		t.Fatal("Load() error = nil, want an error")
@@ -273,5 +275,56 @@ func TestLoadRejectsEqualUnparsableAddresses(t *testing.T) {
 	}))
 	if err == nil || !strings.Contains(err.Error(), EnvAdminHTTPAddress) {
 		t.Errorf("Load() error = %v, want an error naming %s", err, EnvAdminHTTPAddress)
+	}
+}
+
+func TestEnvironmentConstantsMatchTags(t *testing.T) {
+	constants := []string{
+		EnvHTTPAddress, EnvAdminHTTPAddress, EnvHTTPReadHeaderTimeout, EnvHTTPReadTimeout,
+		EnvHTTPWriteTimeout, EnvHTTPIdleTimeout, EnvShutdownTimeout, EnvGeocodingURL,
+		EnvForecastURL, EnvUpstreamTimeout, EnvOTLPTracesEndpoint, EnvLogLevel,
+		EnvUpstreamAttemptTimeout, EnvUpstreamMaxAttempts, EnvUpstreamRetryBaseDelay,
+		EnvUpstreamRetryMaxDelay, EnvHealthCheckInterval, EnvHealthCheckTimeout,
+		EnvHealthCheckThreshold,
+	}
+	tags := make(map[string]bool)
+	for field := range reflect.TypeFor[Config]().Fields() {
+		tags[field.Tag.Get(environmentTag)] = true
+	}
+	for _, constant := range constants {
+		if !tags[constant] {
+			t.Errorf("constant %s matches no env tag on Config", constant)
+		}
+	}
+	if len(tags) != len(constants) {
+		t.Errorf("Config has %d env tags but there are %d constants", len(tags), len(constants))
+	}
+}
+
+func TestLoadIgnoresProcessEnvironmentWhenGivenNone(t *testing.T) {
+	t.Setenv(EnvHTTPAddress, ":1234")
+	loadedConfig, err := Load(nil)
+	if err != nil || loadedConfig.HTTPAddress != ":8080" {
+		t.Errorf("Load(nil) = %q, %v; want the default, not the process environment",
+			loadedConfig.HTTPAddress, err)
+	}
+}
+
+func TestProcessEnvironmentReadsTheProcess(t *testing.T) {
+	t.Setenv(EnvHTTPAddress, ":1234")
+	if address := ProcessEnvironment()[EnvHTTPAddress]; address != ":1234" {
+		t.Errorf("ProcessEnvironment()[%s] = %q, want :1234", EnvHTTPAddress, address)
+	}
+}
+
+func TestNameVariablesKeepsErrorsItCannotRename(t *testing.T) {
+	plainError := errors.New("not from the parser")
+	if err := nameVariables(plainError); !errors.Is(err, plainError) {
+		t.Errorf("nameVariables(plain) = %v, want it unchanged", err)
+	}
+	otherFieldError := errors.New("another kind of field error")
+	err := nameVariables(env.AggregateError{Errors: []error{otherFieldError}})
+	if !errors.Is(err, otherFieldError) {
+		t.Errorf("nameVariables(aggregate) = %v, want the field error kept", err)
 	}
 }

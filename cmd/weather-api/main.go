@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/ezavgorodniy/weather-api/internal/app"
+	"github.com/ezavgorodniy/weather-api/internal/config"
 )
 
 func main() {
@@ -32,5 +33,5 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	return app.Execute(ctx, os.Args[1:], os.LookupEnv, os.Stdout)
+	return app.Execute(ctx, os.Args[1:], config.ProcessEnvironment(), os.Stdout)
 }
