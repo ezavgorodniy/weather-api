@@ -87,3 +87,32 @@ Settings are environment variables:
 - [ADR 0006: Swagger UI from a CDN](docs/adr/0006-swagger-ui-from-cdn.md): the `/swagger` paths, and the CDN dependency accepted for the demonstration.
 - [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.
+
+## TODO
+
+Planned work, in rough order:
+
+- **Cache responses.** Cache geocoding results, including "not found", and forecasts keyed by
+  rounded coordinates, each with its own time to live. Normalize locations to Unicode NFC
+  before using them as cache keys. This is item 2 of the [assignment](docs/assignment.md).
+- **Log responses to MySQL or Postgres.** Follow the
+  [rules for the database phase](docs/security.md#rules-for-the-database-phase).
+- **Fall back to a second weather provider.** When Open-Meteo fails or times out after its
+  retries, answer from another provider instead of returning `502` or `504`.
+  [MET Norway's Locationforecast](https://api.met.no/weatherapi/locationforecast/2.0/documentation)
+  is a candidate: free, keyless, and run by a national weather service, though it has no
+  geocoder, so geocoding needs a fallback of its own or stays on Open-Meteo. Build it as a
+  decorator over the `weather.Geocoder` and `weather.ConditionsFetcher` interfaces that tries
+  providers in order, so the HTTP layer does not change. Report which provider answered in
+  logs and metrics, probe both, and become unready only when no provider is up, which also
+  softens the fleet-wide outage described in [ADR 0004](docs/adr/0004-health-checks.md).
+- **Rate limiting.** Limit requests per client and in total, and treat a `429` from Open-Meteo
+  as degraded rather than down, so one client cannot exhaust the quota and take every replica
+  out of rotation.
+- **Circuit breaker.** Stop calling an upstream that is failing, instead of retrying every
+  request against it ([ADR 0003](docs/adr/0003-upstream-retries.md)).
+- **Admin listener.** Serve `/metrics` and the probes on a separate port that is not exposed
+  publicly.
+- **Supply chain.** Scan the container image and publish an SBOM in CI.
+- **Self-hosted Swagger UI.** Embed the Swagger UI assets instead of loading them from a CDN
+  ([ADR 0006](docs/adr/0006-swagger-ui-from-cdn.md)).
