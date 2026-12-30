@@ -45,8 +45,9 @@ func documentationPage() swaggerUIPage {
 
 // documentationHandler serves a rendered HTML page.
 type documentationHandler struct {
-	template *template.Template
-	page     swaggerUIPage
+	template           *template.Template
+	page               swaggerUIPage
+	writeResponseError errorWriter
 }
 
 var _ http.Handler = (*documentationHandler)(nil)
@@ -58,7 +59,7 @@ func (handler *documentationHandler) ServeHTTP(
 ) {
 	var rendered bytes.Buffer
 	if err := handler.template.Execute(&rendered, handler.page); err != nil {
-		writeResponseError(responseWriter, request, err)
+		handler.writeResponseError(responseWriter, request, err)
 		return
 	}
 	responseWriter.Header().Set("Content-Type", "text/html; charset=utf-8")

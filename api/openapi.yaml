@@ -79,7 +79,8 @@ paths:
       summary: Dependency health
       description: |
         Reports the latest background probe of each Open-Meteo endpoint. Probes run every
-        `HEALTH_CHECK_INTERVAL`; this endpoint does not call Open-Meteo itself.
+        `HEALTH_CHECK_INTERVAL`; this endpoint does not call Open-Meteo itself. Failure details
+        are logged rather than returned, because they name internal addresses.
       responses:
         "200":
           description: Every dependency is up.
@@ -256,9 +257,6 @@ components:
       properties:
         status:
           $ref: "#/components/schemas/HealthStatus"
-        error:
-          type: string
-          description: The latest probe failure. Omitted after a success.
         checked_at:
           type: string
           format: date-time

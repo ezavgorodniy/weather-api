@@ -6,6 +6,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"sync/atomic"
 
@@ -74,6 +75,9 @@ type Dependencies struct {
 	Readiness      ReadinessChecker
 	Health         HealthReporter
 	MetricsHandler http.Handler
+	// Logger receives failures that happen outside the handlers, such as a response that
+	// cannot be encoded.
+	Logger *slog.Logger
 }
 
 // NewRouter returns an http.ServeMux with every route the service exposes.
@@ -85,17 +89,21 @@ func NewRouter(dependencies Dependencies) *http.ServeMux {
 		readiness:     dependencies.Readiness,
 		health:        dependencies.Health,
 	}, nil, openapi.StrictHTTPServerOptions{
-		RequestErrorHandlerFunc:  writeRequestError,
-		ResponseErrorHandlerFunc: writeResponseError,
+		RequestErrorHandlerFunc:  requestErrorWriter(dependencies.Logger),
+		ResponseErrorHandlerFunc: responseErrorWriter(dependencies.Logger),
 	})
 	openapi.HandlerWithOptions(strictHandler, openapi.StdHTTPServerOptions{
 		BaseRouter:       router,
-		ErrorHandlerFunc: writeRequestError,
+		ErrorHandlerFunc: requestErrorWriter(dependencies.Logger),
 	})
 
 	router.Handle(RouteMetrics, dependencies.MetricsHandler)
 	router.HandleFunc(RouteSpecification, serveSpecification)
-	documentation := &documentationHandler{template: swaggerUITemplate, page: documentationPage()}
+	documentation := &documentationHandler{
+		template:           swaggerUITemplate,
+		page:               documentationPage(),
+		writeResponseError: responseErrorWriter(dependencies.Logger),
+	}
 	router.Handle(RouteDocumentation, documentation)
 	router.Handle(RouteDocumentationIndex, documentation)
 	router.Handle(RouteDocumentationBare,
@@ -103,18 +111,30 @@ func NewRouter(dependencies Dependencies) *http.ServeMux {
 	return router
 }
 
-// writeRequestError answers a request the generated code could not decode, such as a
-// malformed parameter, in the API's error format.
-func writeRequestError(responseWriter http.ResponseWriter, _ *http.Request, err error) {
-	writeJSON(responseWriter, http.StatusBadRequest, openapi.ErrorResponse{
-		Error: openapi.ErrorDetail{Code: openapi.InvalidLocation, Message: err.Error()},
-	})
+// errorWriter answers a request that failed outside a handler.
+type errorWriter func(responseWriter http.ResponseWriter, request *http.Request, err error)
+
+// requestErrorWriter answers a request the generated code could not decode, such as a
+// malformed parameter, with a fixed message: the decoder's error can quote the input.
+func requestErrorWriter(logger *slog.Logger) errorWriter {
+	return func(responseWriter http.ResponseWriter, request *http.Request, err error) {
+		logger.InfoContext(request.Context(), "request rejected", slog.String("error", err.Error()))
+		writeJSON(responseWriter, http.StatusBadRequest, openapi.ErrorResponse{
+			Error: openapi.ErrorDetail{
+				Code:    openapi.InvalidLocation,
+				Message: "the request parameters are malformed",
+			},
+		})
+	}
 }
 
-// writeResponseError answers when a handler fails to produce a response. The cause is not
+// responseErrorWriter answers when a response cannot be produced. The cause is logged, not
 // sent to the client.
-func writeResponseError(responseWriter http.ResponseWriter, _ *http.Request, _ error) {
-	writeJSON(responseWriter, http.StatusInternalServerError, internalErrorResponse())
+func responseErrorWriter(logger *slog.Logger) errorWriter {
+	return func(responseWriter http.ResponseWriter, request *http.Request, err error) {
+		logger.ErrorContext(request.Context(), "response failed", slog.String("error", err.Error()))
+		writeJSON(responseWriter, http.StatusInternalServerError, internalErrorResponse())
+	}
 }
 
 func internalErrorResponse() openapi.ErrorResponse {

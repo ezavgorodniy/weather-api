@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"html/template"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,6 +61,7 @@ func testRouter(looker WeatherLooker) http.Handler {
 		MetricsHandler: http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
 			_, _ = responseWriter.Write([]byte("fake_metric 1\n"))
 		}),
+		Logger: slog.New(slog.DiscardHandler),
 	})
 }
 
@@ -152,12 +155,17 @@ func TestHealthReportsDependencies(t *testing.T) {
 					},
 				}},
 				MetricsHandler: http.NotFoundHandler(),
+				Logger:         slog.New(slog.DiscardHandler),
 			})
 			responseRecorder := serve(router, http.MethodGet, "/health")
 			if responseRecorder.Code != testCase.wantStatusCode {
 				t.Errorf("status = %d, want %d", responseRecorder.Code, testCase.wantStatusCode)
 			}
 
+			// Probe errors name internal addresses, so they must never reach the body.
+			if strings.Contains(responseRecorder.Body.String(), "status 503") {
+				t.Errorf("body = %s, want no probe error text", responseRecorder.Body)
+			}
 			var healthResponse openapi.HealthResponse
 			decodeBody(t, responseRecorder, &healthResponse)
 			got := healthResponse.Dependencies["open_meteo_forecast"]
@@ -165,11 +173,7 @@ func TestHealthReportsDependencies(t *testing.T) {
 				string(got.Status) != string(testCase.result.Status) {
 				t.Errorf("body = %+v, want it to mirror the report", healthResponse)
 			}
-			if (got.Error == nil) != (testCase.result.Error == "") ||
-				(got.Error != nil && *got.Error != testCase.result.Error) {
-				t.Errorf("error = %v, want %q present only after a failure", got.Error,
-					testCase.result.Error)
-			}
+
 			if (got.CheckedAt == nil) != testCase.result.CheckedAt.IsZero() {
 				t.Errorf("checked_at = %v, want present only after a probe", got.CheckedAt)
 			}
@@ -203,6 +207,7 @@ func TestReadyCombinesDrainingAndDependencies(t *testing.T) {
 				Readiness:      readiness,
 				Health:         &fakeHealth{report: health.Report{Status: testCase.healthStatus}},
 				MetricsHandler: http.NotFoundHandler(),
+				Logger:         slog.New(slog.DiscardHandler),
 			})
 
 			responseRecorder := serve(router, http.MethodGet, "/ready")
@@ -331,31 +336,36 @@ func TestWeatherMapsErrorsToStatusCodes(t *testing.T) {
 func TestGeneratedCodeErrorHandlersUseAPIErrorFormat(t *testing.T) {
 	testCases := []struct {
 		name           string
-		writeError     func(http.ResponseWriter, *http.Request, error)
+		newWriter      func(*slog.Logger) errorWriter
 		wantStatusCode int
 		wantErrorCode  openapi.ErrorDetailCode
 		wantMessage    string
+		wantLogLevel   string
 	}{
 		{
 			name:           "request",
-			writeError:     writeRequestError,
+			newWriter:      requestErrorWriter,
 			wantStatusCode: http.StatusBadRequest,
 			wantErrorCode:  openapi.InvalidLocation,
-			wantMessage:    "bad parameter",
+			wantMessage:    "the request parameters are malformed",
+			wantLogLevel:   "INFO",
 		},
 		{
 			name:           "response",
-			writeError:     writeResponseError,
+			newWriter:      responseErrorWriter,
 			wantStatusCode: http.StatusInternalServerError,
 			wantErrorCode:  openapi.InternalError,
 			wantMessage:    "internal error",
+			wantLogLevel:   "ERROR",
 		},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
+			logOutput := &bytes.Buffer{}
+			writeError := testCase.newWriter(slog.New(slog.NewJSONHandler(logOutput, nil)))
 			responseRecorder := httptest.NewRecorder()
-			testCase.writeError(responseRecorder, httptest.NewRequest(http.MethodGet, "/", nil),
-				errors.New("bad parameter"))
+			writeError(responseRecorder, httptest.NewRequest(http.MethodGet, "/", nil),
+				errors.New("decoder quoted <input>"))
 
 			var errorResponse openapi.ErrorResponse
 			decodeBody(t, responseRecorder, &errorResponse)
@@ -364,6 +374,11 @@ func TestGeneratedCodeErrorHandlersUseAPIErrorFormat(t *testing.T) {
 				errorResponse.Error.Message != testCase.wantMessage {
 				t.Errorf("got %d %+v, want %d %s %q", responseRecorder.Code, errorResponse,
 					testCase.wantStatusCode, testCase.wantErrorCode, testCase.wantMessage)
+			}
+			logLine := logOutput.String()
+			if !strings.Contains(logLine, `"level":"`+testCase.wantLogLevel+`"`) ||
+				!strings.Contains(logLine, "decoder quoted <input>") {
+				t.Errorf("log = %q, want the cause at %s", logLine, testCase.wantLogLevel)
 			}
 		})
 	}
@@ -427,7 +442,11 @@ func TestDocumentationPageIsEscaped(t *testing.T) {
 	page := documentationPage()
 	page.Title = `<script>alert("title")</script>`
 	page.SpecificationURL = `"); alert("url`
-	handler := &documentationHandler{template: swaggerUITemplate, page: page}
+	handler := &documentationHandler{
+		template:           swaggerUITemplate,
+		page:               page,
+		writeResponseError: responseErrorWriter(slog.New(slog.DiscardHandler)),
+	}
 
 	body := serve(handler, http.MethodGet, "/swagger/").Body.String()
 	if strings.Contains(body, `<script>alert("title")`) || strings.Contains(body, `"); alert("url`) {
@@ -437,7 +456,11 @@ func TestDocumentationPageIsEscaped(t *testing.T) {
 
 func TestDocumentationTemplateFailureIsInternalError(t *testing.T) {
 	brokenTemplate := template.Must(template.New("broken").Parse("{{.NoSuchField}}"))
-	handler := &documentationHandler{template: brokenTemplate, page: documentationPage()}
+	handler := &documentationHandler{
+		template:           brokenTemplate,
+		page:               documentationPage(),
+		writeResponseError: responseErrorWriter(slog.New(slog.DiscardHandler)),
+	}
 
 	responseRecorder := serve(handler, http.MethodGet, "/swagger/")
 	var errorResponse openapi.ErrorResponse

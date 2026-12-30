@@ -120,9 +120,6 @@ type DependencyResult struct {
 	// CheckedAt When the latest probe finished. Omitted before the first.
 	CheckedAt *time.Time `json:"checked_at,omitempty"`
 
-	// Error The latest probe failure. Omitted after a success.
-	Error *string `json:"error,omitempty"`
-
 	// Status `unknown` until the first probe finishes.
 	Status HealthStatus `json:"status"`
 }

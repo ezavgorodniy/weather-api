@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -28,8 +29,11 @@ type Server struct {
 }
 
 // NewServer builds a Server for handler with the timeouts from serviceConfig. Every timeout
-// is set explicitly because the net/http zero values mean "wait forever".
-func NewServer(serviceConfig config.Config, handler http.Handler, drainer Drainer) *Server {
+// is set explicitly because the net/http zero values mean "wait forever". net/http's own
+// errors, such as TLS handshake or header parsing failures, go to logger at Warn.
+func NewServer(
+	serviceConfig config.Config, handler http.Handler, drainer Drainer, logger *slog.Logger,
+) *Server {
 	return &Server{
 		httpServer: &http.Server{
 			Handler:           handler,
@@ -38,6 +42,7 @@ func NewServer(serviceConfig config.Config, handler http.Handler, drainer Draine
 			WriteTimeout:      serviceConfig.HTTPWriteTimeout,
 			IdleTimeout:       serviceConfig.HTTPIdleTimeout,
 			MaxHeaderBytes:    maxRequestHeaderBytes,
+			ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 		},
 		shutdownTimeout: serviceConfig.ShutdownTimeout,
 		drainer:         drainer,

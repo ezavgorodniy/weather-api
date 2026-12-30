@@ -26,7 +26,7 @@ func (*apiServer) GetLiveness(
 }
 
 // GetHealth reports the latest dependency probes: 200 while every dependency is up, 503
-// otherwise.
+// otherwise. Only statuses and probe times are returned.
 func (server *apiServer) GetHealth(
 	context.Context, openapi.GetHealthRequestObject,
 ) (openapi.GetHealthResponseObject, error) {
@@ -36,10 +36,9 @@ func (server *apiServer) GetHealth(
 		Dependencies: make(map[string]openapi.DependencyResult, len(report.Dependencies)),
 	}
 	for name, result := range report.Dependencies {
+		// The probe error is not returned: it names internal addresses, and would name an API
+		// key in a configured URL. It is logged when the status changes.
 		dependency := openapi.DependencyResult{Status: openapi.HealthStatus(result.Status)}
-		if result.Error != "" {
-			dependency.Error = &result.Error
-		}
 		if !result.CheckedAt.IsZero() {
 			dependency.CheckedAt = &result.CheckedAt
 		}

@@ -71,9 +71,12 @@ response header.
 | `retrying upstream request` | `info` | `host`, `path`, `next_attempt`, `reason` |
 | `weather lookup failed` | `warn` | `location`, `outcome`, `error`: the provider's own error text |
 | `handler panicked` | `error` | `panic`, `stack` |
+| `response failed` | `error` | `error`: why a response could not be produced |
+| `request rejected` | `info` | `error`: why the request parameters could not be decoded |
 | `listening`, `stopped` | `info` | `address` |
 
-Requests to `/livez`, `/health`, `/ready`, and `/metrics` are not logged. Upstream query
+net/http's own errors, such as malformed connections, are logged at `warn` with the message
+net/http gives them. Requests to `/livez`, `/health`, `/ready`, and `/metrics` are not logged. Upstream query
 strings are left out of logs, and the access log truncates paths longer than 256 bytes.
 
 ## Health
@@ -95,5 +98,6 @@ Probe settings:
 | `HEALTH_CHECK_TIMEOUT` | `5s` | Limit for each probe; at most the interval |
 | `HEALTH_CHECK_FAILURE_THRESHOLD` | `2` | Consecutive failures before a dependency is down (1 to 10) |
 
-Each probe status change is logged as `dependency health changed`, at `warn` when a dependency
-goes down and `info` when it comes back.
+`/health` returns each dependency's status and probe time, not the probe error, which names
+internal addresses. Each status change is logged as `dependency health changed`, with the
+error, at `warn` when a dependency goes down and `info` when it comes back.

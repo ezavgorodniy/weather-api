@@ -18,9 +18,16 @@ docker-run: docker-build ## Run the container image on :8080
 generate: ## Regenerate the HTTP server from api/openapi.yaml
 	go generate ./...
 
-generate-check: generate ## Fail if generated code is out of date with the specification
-	@git diff --exit-code -- internal/httpapi/openapi || \
-		(echo "generated code is stale: run 'make generate' and commit the result"; exit 1)
+GENERATED := internal/httpapi/openapi/openapi.gen.go
+
+# Compares against the working tree, not the last commit, so a regenerated but uncommitted
+# file passes. When it fails, the file has been regenerated: review and commit it.
+generate-check: ## Fail if generated code is out of date with the specification
+	@before="$$(mktemp)"; cp $(GENERATED) "$$before"; \
+	go generate ./... && cmp -s "$$before" $(GENERATED); status=$$?; rm -f "$$before"; \
+	if [ $$status -ne 0 ]; then \
+		echo "$(GENERATED) was stale and has been regenerated: review and commit it"; exit 1; \
+	fi
 
 fmt: ## Format all Go code
 	gofmt -w .

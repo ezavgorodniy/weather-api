@@ -522,7 +522,8 @@ func TestServeReportsListenerFailure(t *testing.T) {
 	_ = closedListener.Close()
 
 	drainer := &recordingDrainer{}
-	server := NewServer(testConfig(time.Second), http.NotFoundHandler(), drainer)
+	server := NewServer(testConfig(time.Second), http.NotFoundHandler(), drainer,
+		slog.New(slog.DiscardHandler))
 	err := server.Serve(context.Background(), closedListener)
 	if err == nil || !strings.Contains(err.Error(), "serve:") {
 		t.Errorf("Serve() error = %v, want a serve error", err)
@@ -544,7 +545,8 @@ func TestServeDrainsAndReportsShutdownTimeout(t *testing.T) {
 
 	listener := listenOnLoopback(t)
 	drainer := &recordingDrainer{}
-	server := NewServer(testConfig(10*time.Millisecond), blockingHandler, drainer)
+	server := NewServer(testConfig(10*time.Millisecond), blockingHandler, drainer,
+		slog.New(slog.DiscardHandler))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	serveResult := make(chan error, 1)

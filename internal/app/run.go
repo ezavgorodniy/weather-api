@@ -137,7 +137,7 @@ func run(
 		<-checkerStopped
 	}()
 
-	serveErr := NewServer(serviceConfig, handler, readiness).Serve(ctx, listener)
+	serveErr := NewServer(serviceConfig, handler, readiness, logger).Serve(ctx, listener)
 	logger.InfoContext(ctx, "stopped")
 	return serveErr
 }
@@ -207,6 +207,7 @@ func newHandler(parts handlerParts) (http.Handler, error) {
 		Readiness:      parts.readiness,
 		Health:         parts.healthChecker,
 		MetricsHandler: parts.telemetry.MetricsHandler(),
+		Logger:         parts.logger,
 	})
 	return parts.telemetry.InstrumentServer(serviceName, router,
 		observability.RequestID,
