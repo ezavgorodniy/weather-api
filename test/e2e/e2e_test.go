@@ -6,7 +6,9 @@
 package e2e
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -14,12 +16,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	// Registers the "mysql" driver for reading the lookup log back.
+	_ "github.com/go-sql-driver/mysql"
 )
 
 // Environment variables set by scripts/e2e.sh.
 const (
 	envBaseURL          = "E2E_BASE_URL"
 	envUnhealthyBaseURL = "E2E_UNHEALTHY_BASE_URL"
+	envMySQLDSN         = "E2E_MYSQL_DSN"
 	envLive             = "E2E_LIVE"
 )
 
@@ -82,7 +88,16 @@ func send(t *testing.T, method, path string) (int, []byte) {
 // sendTo performs method on path against baseURL and returns the status code and body.
 func sendTo(t *testing.T, baseURL, method, path string) (int, []byte) {
 	t.Helper()
+	return sendWithRequestID(t, baseURL, method, path, "")
+}
+
+// sendWithRequestID is sendTo with an X-Request-ID header, when requestID is not empty.
+func sendWithRequestID(t *testing.T, baseURL, method, path, requestID string) (int, []byte) {
+	t.Helper()
 	request, err := http.NewRequest(method, baseURL+path, http.NoBody)
+	if requestID != "" {
+		request.Header.Set("X-Request-ID", requestID)
+	}
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -339,6 +354,93 @@ func TestUnknownPlaceIsCached(t *testing.T) {
 	}
 	if cacheHits(t, "geocoding") <= hitsBefore {
 		t.Error("a repeated unknown place was not answered from the cache")
+	}
+}
+
+// loggedLookup is a weather_lookups row.
+type loggedLookup struct {
+	locationQuery string
+	statusCode    int
+	traceID       sql.NullString
+	responseBody  []byte
+}
+
+// waitForLoggedLookup polls MySQL until the lookup with requestID has been written.
+func waitForLoggedLookup(t *testing.T, database *sql.DB, requestID string) loggedLookup {
+	t.Helper()
+	deadline := time.Now().Add(requestTimeout)
+	for {
+		var row loggedLookup
+		err := database.QueryRow(`SELECT location_query, status_code, trace_id, response_body
+			FROM weather_lookups WHERE request_id = ?`, requestID).
+			Scan(&row.locationQuery, &row.statusCode, &row.traceID, &row.responseBody)
+		if err == nil {
+			return row
+		}
+		if !errors.Is(err, sql.ErrNoRows) || time.Now().After(deadline) {
+			t.Fatalf("lookup %s was not logged: %v", requestID, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestLookupsAreLoggedToMySQL(t *testing.T) {
+	database, err := sql.Open("mysql", requiredEnvironment(t, envMySQLDSN))
+	if err != nil {
+		t.Fatalf("open MySQL: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	baseURL := requiredEnvironment(t, envBaseURL)
+	runID := strconv.FormatInt(time.Now().UnixNano(), 36)
+	// MySQL stores JSON normalized, with its own spacing and key order, so bodies are
+	// compared as parsed JSON rather than as bytes.
+	type loggedBody struct {
+		Location struct {
+			Name string `json:"name"`
+		} `json:"location"`
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	testCases := []struct {
+		path           string
+		wantLocation   string
+		wantStatusCode int
+		wantBody       func(body loggedBody) bool
+	}{
+		{"/weather/London", "London", http.StatusOK,
+			func(body loggedBody) bool { return body.Location.Name == "London" }},
+		{"/weather/zzqqxxnotaplace", "zzqqxxnotaplace", http.StatusNotFound,
+			func(body loggedBody) bool { return body.Error.Code == "location_not_found" }},
+		// A hostile-looking location is stored as data, and the table keeps working.
+		{"/weather/O%27Fallon%3B%20DROP%20TABLE%20weather_lookups",
+			"O'Fallon; DROP TABLE weather_lookups", http.StatusNotFound,
+			func(body loggedBody) bool { return body.Error.Code == "location_not_found" }},
+	}
+	for index, testCase := range testCases {
+		requestID := "e2e-" + runID + "-" + strconv.Itoa(index)
+		sendWithRequestID(t, baseURL, http.MethodGet, testCase.path, requestID)
+		row := waitForLoggedLookup(t, database, requestID)
+
+		var body loggedBody
+		bodyMatches := json.Unmarshal(row.responseBody, &body) == nil && testCase.wantBody(body)
+		if row.locationQuery != testCase.wantLocation || row.statusCode != testCase.wantStatusCode ||
+			!row.traceID.Valid || len(row.traceID.String) != 32 || !bodyMatches {
+			t.Errorf("%s logged as %q %d trace %v body %s; want %q %d with a trace",
+				testCase.path, row.locationQuery, row.statusCode, row.traceID, row.responseBody,
+				testCase.wantLocation, testCase.wantStatusCode)
+		}
+	}
+
+	_, metrics := send(t, http.MethodGet, "/metrics")
+	for _, wantMetric := range []string{
+		`weather_lookup_log_entries_total{result="written"}`,
+		`db_sql_connection_open`,
+	} {
+		if !strings.Contains(string(metrics), wantMetric) {
+			t.Errorf("/metrics does not contain %q", wantMetric)
+		}
 	}
 }
 

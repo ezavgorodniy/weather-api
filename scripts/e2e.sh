@@ -12,6 +12,8 @@
 #   SERVICE_ADDRESS     where the service listens (default 127.0.0.1:18080)
 #   UNHEALTHY_ADDRESS   where the unhealthy instance listens (default 127.0.0.1:18082)
 #   STUB_PORT           port the stub listens on (default 18081)
+#   MYSQL_PORT          host port of the MySQL container the lookups are logged to
+#                       (default 13307, beside a development instance on 13306)
 set -euo pipefail
 
 # Assigned before readonly, so a failing command substitution stops the script under set -e.
@@ -20,6 +22,9 @@ readonly repository_root
 readonly service_address="${SERVICE_ADDRESS:-127.0.0.1:18080}"
 readonly unhealthy_address="${UNHEALTHY_ADDRESS:-127.0.0.1:18082}"
 readonly stub_port="${STUB_PORT:-18081}"
+readonly mysql_port="${MYSQL_PORT:-13307}"
+# A project of its own, so the run never touches a database started from compose.yaml by hand.
+readonly compose_project="weather-api-e2e-$$"
 readonly live_mode="${E2E_LIVE:-0}"
 readonly target="${E2E_TARGET:-binary}"
 readonly image="${E2E_IMAGE:-weather-api:local}"
@@ -33,12 +38,14 @@ case "${target}" in
   binary)
     readonly stub_listen_address="127.0.0.1:${stub_port}"
     readonly stub_url="http://127.0.0.1:${stub_port}"
+    readonly mysql_host="127.0.0.1"
     ;;
   docker)
     # Containers reach the host through host.docker.internal, so the stub listens on every
     # interface rather than only loopback.
     readonly stub_listen_address="0.0.0.0:${stub_port}"
     readonly stub_url="http://host.docker.internal:${stub_port}"
+    readonly mysql_host="host.docker.internal"
     ;;
   *)
     echo "E2E_TARGET must be binary or docker, got ${target}" >&2
@@ -53,6 +60,12 @@ container_names=()
 
 cleanup() {
   local exit_code=$?
+  if [[ ${exit_code} -ne 0 ]]; then
+    docker compose --project-name "${compose_project}" logs mysql \
+      >"${work_directory}/mysql.log" 2>&1 || true
+  fi
+  MYSQL_PORT="${mysql_port}" docker compose --project-name "${compose_project}" \
+    down --volumes >/dev/null 2>&1 || true
   for container_name in ${container_names[@]+"${container_names[@]}"}; do
     if [[ ${exit_code} -ne 0 ]]; then
       docker logs "${container_name}" >"${work_directory}/${container_name}.log" 2>&1 || true
@@ -119,11 +132,17 @@ start_service() {
 }
 
 cd "${repository_root}"
+echo "e2e: starting MySQL"
+MYSQL_PORT="${mysql_port}" docker compose --project-name "${compose_project}" \
+  up --detach --wait mysql >"${work_directory}/compose.log" 2>&1
+readonly mysql_dsn_from_host="weather:weather@tcp(127.0.0.1:${mysql_port})/weather"
+
 if [[ "${target}" == "binary" ]]; then
   go build -o "${work_directory}/weather-api" ./cmd/weather-api
 fi
 
-service_settings=()
+# The main instance logs every lookup to MySQL; the unhealthy one does not need to.
+service_settings=("MYSQL_DSN=weather:weather@tcp(${mysql_host}:${mysql_port})/weather")
 if [[ "${live_mode}" == "1" ]]; then
   echo "e2e: live mode, using the real Open-Meteo"
 else
@@ -153,5 +172,6 @@ wait_for_http "http://${unhealthy_address}/livez"
 
 E2E_BASE_URL="http://${service_address}" \
   E2E_UNHEALTHY_BASE_URL="http://${unhealthy_address}" \
+  E2E_MYSQL_DSN="${mysql_dsn_from_host}" \
   E2E_LIVE="${live_mode}" \
   go test -tags e2e -count=1 -v ./test/e2e/

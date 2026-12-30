@@ -191,3 +191,15 @@ Clarifications:
 Date: 2026-12-30
 
 > Connectivity is recovered, go ahead with my latest answers
+
+## Prompt 10: resume after freeing disk space
+
+Date: 2026-12-30
+
+> I cleaned up the disk a bit and in parallel cleaning this up more deeply but it should be enough for you to go ahead with continuing implementation
+
+## Prompt 11: Docker restored
+
+Date: 2026-12-30
+
+> I fixed Docker please try again
