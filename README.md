@@ -47,7 +47,11 @@ make e2e-docker                        # end-to-end suite against the container 
 end-to-end suite against both the binary and the image on every push and pull request. A
 nightly run also tests against the real Open-Meteo.
 
-The image is a static binary on distroless, about 21 MB, running as a non-root user. Its
+The image is a static binary on distroless, about 21 MB, running as a non-root user.
+`make docker-run` and the end-to-end suite also run it with a read-only root filesystem, every
+Linux capability dropped, and `no-new-privileges`; use the same settings in production, such as
+`readOnlyRootFilesystem`, `capabilities.drop: [ALL]`, and `allowPrivilegeEscalation: false`
+in a Kubernetes security context. Its
 `HEALTHCHECK` runs `weather-api healthcheck`, which probes `/livez`.
 
 Settings are environment variables:

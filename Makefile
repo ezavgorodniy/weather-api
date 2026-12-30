@@ -12,8 +12,12 @@ run: ## Run the service locally on :8080
 docker-build: ## Build the container image
 	docker build -t $(IMAGE) .
 
-docker-run: docker-build ## Run the container image on :8080
-	docker run --rm -p 8080:8080 $(IMAGE)
+# The service writes nothing to disk and needs no Linux capabilities, so the container runs
+# with a read-only root filesystem, every capability dropped, and no privilege escalation.
+DOCKER_HARDENING := --read-only --cap-drop=ALL --security-opt=no-new-privileges
+
+docker-run: docker-build ## Run the container image on :8080, hardened
+	docker run --rm $(DOCKER_HARDENING) -p 8080:8080 $(IMAGE)
 
 generate: ## Regenerate the HTTP server from api/openapi.yaml
 	go generate ./...

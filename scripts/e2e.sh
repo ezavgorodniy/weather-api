@@ -103,7 +103,9 @@ start_service() {
     # Recorded before the run: a container whose port binding fails still exists and must
     # be removed.
     container_names+=("${container_name}")
+    # The same hardening as make docker-run, so the suite proves the service works under it.
     docker run --detach --name "${container_name}" \
+      --read-only --cap-drop=ALL --security-opt=no-new-privileges \
       --publish "${address}:8080" \
       --add-host=host.docker.internal:host-gateway \
       --env HTTP_ADDRESS=:8080 \
