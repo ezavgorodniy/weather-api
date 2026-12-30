@@ -20,6 +20,9 @@ The service exposes these metrics:
 | `http_client_request_duration_seconds` | histogram | `server_address`, `http_response_status_code`, `error_type` | Time per Open-Meteo call |
 | `dependency_up` | gauge | `dependency` | 1 when the dependency's latest status is up, else 0 |
 | `weather_cache_lookups_total` | counter | `cache` (`geocoding`, `forecast`), `result` (`hit`, `miss`) | Cache lookups; a miss calls Open-Meteo |
+| `weather_lookup_log_entries_total` | counter | `result` (`written`, `failed`, `dropped`) | Lookup responses logged to MySQL; only present when `MYSQL_DSN` is set |
+| `db_sql_connection_*` | gauges and counters | `db_system_name` | MySQL connection pool, from otelsql: `open`, `max_open`, `wait`, `wait_duration`, and connections closed by each pool limit |
+| `db_client_operation_duration_seconds` | histogram | `db_system_name`, `db_operation_name` | Time per MySQL query, from otelsql |
 | `upstream_retries_total` | counter | `server_address`, `reason` | Upstream tries repeated after a transient failure |
 | `go_*`, `process_*` | various | | Go runtime and process statistics |
 | `target_info` | gauge | `service_name` | Resource attributes |
@@ -39,6 +42,9 @@ sum(rate(weather_lookups_total{outcome=~"upstream_.*|error"}[5m]))
 sum by (cache) (rate(weather_cache_lookups_total{result="hit"}[5m]))
   / sum by (cache) (rate(weather_cache_lookups_total[5m]))
 
+# Lookup log entries that did not reach the database
+sum by (result) (rate(weather_lookup_log_entries_total{result=~"failed|dropped"}[5m]))
+
 # p95 latency per upstream host
 histogram_quantile(0.95,
   sum by (le, server_address) (rate(http_client_request_duration_seconds_bucket[5m])))
@@ -53,6 +59,9 @@ spans. Other `OTEL_EXPORTER_OTLP_*` variables, such as headers, are honored. A l
 - `weather.Lookup`: the domain operation, with `outcome` and the location query.
 - A `GET` client span per try of the geocoding and forecast calls. A retried call has one
   span per try. No trace context is sent to Open-Meteo, which does not take part in the trace.
+
+With `MYSQL_DSN` set, each database query is a client span from otelsql. Lookup log writes run
+after the response, so their spans are not part of the request's trace.
 
 The service continues a caller's W3C `traceparent` but ignores `baggage`. Span attribute values
 are truncated to 256 bytes.
@@ -75,6 +84,9 @@ response header.
 | `dependency health changed` | `warn` when down, else `info` | `dependency`, `from`, `to`, `error` |
 | `retrying upstream request` | `info` | `host`, `path`, `next_attempt`, `reason` |
 | `weather lookup failed` | `warn` | `location`, `outcome`, `error`: the provider's own error text |
+| `lookup log write failed` | `warn` | `request_id`, `error` |
+| `lookup log entries lost at shutdown` | `warn` | `error`: entries still queued when the shutdown timeout ended |
+| `lookup log database close failed` | `warn` | `error` |
 | `handler panicked` | `error` | `panic`, `stack` |
 | `response failed` | `error` | `error`: why a response could not be produced |
 | `request rejected` | `info` | `error`: why the request parameters could not be decoded |

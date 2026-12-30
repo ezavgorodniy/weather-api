@@ -13,7 +13,7 @@ It serves `GET /weather/{location}`, with liveness at `GET /livez`, Open-Meteo h
 transient upstream failures, writes JSON logs correlated by trace and request ID, exports
 OpenTelemetry traces when an OTLP endpoint is set, and shuts down gracefully on `SIGINT` and
 `SIGTERM`. Geocoding results and forecasts are cached in memory, so a repeated lookup makes no
-upstream calls.
+upstream calls, and every lookup response can be logged to MySQL.
 
 ## Owner
 
@@ -22,8 +22,9 @@ questions.
 
 ## Getting started
 
-You need Go 1.27 or later (`go version`) and, for `make check`,
-[golangci-lint](https://golangci-lint.run/) v2.
+You need Go 1.27 or later (`go version`). For `make check` you also need
+[golangci-lint](https://golangci-lint.run/) v2 and a running Docker, because the integration
+tests and the end-to-end suite start MySQL containers.
 
 ```shell
 make run                               # serves on :8080
@@ -31,10 +32,20 @@ curl -s localhost:8080/weather/London  # current weather as JSON
 curl -s localhost:8080/health          # Open-Meteo health, probed in the background
 curl -s localhost:8080/metrics         # Prometheus metrics
 open http://localhost:8080/swagger     # Swagger UI for the API
-make check                             # generated-code check, format, vet, lint, 100% unit coverage, build
+make check                             # generated-code check, format, vet, lint, 100% coverage, build
 make generate                          # regenerate the server after editing api/openapi.yaml
 make e2e                               # end-to-end suite against a stub Open-Meteo
 make e2e-live                          # end-to-end suite against the real Open-Meteo
+```
+
+To log every lookup response to MySQL, start the database from `compose.yaml` and point the
+service at it; the table is created at startup:
+
+```shell
+docker compose up -d --wait mysql      # MySQL 8.4 on 127.0.0.1:13306
+MYSQL_DSN='weather:weather@tcp(127.0.0.1:13306)/weather' make run
+docker compose exec mysql mysql -uweather -pweather weather \
+  -e 'SELECT requested_at, location_query, status_code FROM weather_lookups'
 ```
 
 To run it in a container instead, with Docker:
@@ -81,6 +92,11 @@ Settings are environment variables:
 | `CACHE_GEOCODING_TTL` | `24h` | How long a resolved place is cached |
 | `CACHE_NOT_FOUND_TTL` | `1h` | How long "no such place" is cached |
 | `CACHE_FORECAST_TTL` | `10m` | How long current conditions are cached |
+| `MYSQL_DSN` | unset | MySQL DSN, such as `user:password@tcp(host:3306)/weather`; set it to log every lookup response. It holds a password, so it is never logged |
+| `MYSQL_MAX_OPEN_CONNECTIONS` | `10` | Connection pool size (1 to 100) |
+| `MYSQL_MIGRATE` | `true` | Apply schema migrations at startup; turn off where migrations run as a deployment step |
+| `LOOKUP_LOG_QUEUE_SIZE` | `1000` | Responses waiting to be written; beyond it, new ones are dropped and counted |
+| `LOOKUP_LOG_WRITE_TIMEOUT` | `2s` | Limit for each database write |
 | `LOG_LEVEL` | `info` | Minimum log level: `debug`, `info`, `warn`, or `error` |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | OTLP/HTTP traces URL; unset disables trace export |
 
@@ -102,6 +118,7 @@ Settings are environment variables:
 - [ADR 0009: health checker](docs/adr/0009-keep-health-checker.md): why the health checker stays hand-written.
 - [ADR 0010: retries with failsafe-go](docs/adr/0010-retries-with-failsafe-go.md): how the retry policy is implemented.
 - [ADR 0011: caching with gocache](docs/adr/0011-caching-with-gocache.md): what is cached, for how long, and how to move it to Redis.
+- [ADR 0012: lookup log in MySQL](docs/adr/0012-lookup-log-in-mysql.md): how responses are logged, and why each library was chosen.
 - [ADR 0007: untrusted input](docs/adr/0007-untrusted-input-and-third-parties.md): validation, limits, and what is shared with third parties.
 - [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.
@@ -128,8 +145,9 @@ Planned work, in rough order:
   marshaler for the cached types, timeouts so a slow cache never delays a lookup more than
   calling upstream would, falling back to Open-Meteo when the cache is down, and a Redis
   container in the end-to-end suite.
-- **Log responses to MySQL or Postgres.** Follow the
-  [rules for the database phase](docs/security.md#rules-for-the-database-phase).
+- **Lookup log retention.** Delete `weather_lookups` rows older than a set period, using the
+  `requested_at` index. The location a user asked for can be personal data
+  ([security reference](docs/security.md#rules-for-the-database-phase)).
 - **Fall back to a second weather provider.** When Open-Meteo fails or times out after its
   retries, answer from another provider instead of returning `502` or `504`.
   [MET Norway's Locationforecast](https://api.met.no/weatherapi/locationforecast/2.0/documentation)
