@@ -412,7 +412,11 @@ func TestDocumentationIsServed(t *testing.T) {
 		page := documentationPage()
 		if documentation.Code != http.StatusOK ||
 			documentation.Header().Get("Content-Type") != "text/html; charset=utf-8" ||
-			!strings.Contains(body, `url: "/swagger/v1/openapi.yaml"`) ||
+			!strings.Contains(body, `data-specification-url="/swagger/v1/openapi.yaml"`) ||
+			!strings.Contains(body, `<script src="/swagger/swagger-initializer.js">`) ||
+			strings.Contains(body, "SwaggerUIBundle(") ||
+			documentation.Header().Get("Content-Security-Policy") !=
+				documentationContentSecurityPolicy ||
 			!strings.Contains(body, page.AssetBaseURL+"/swagger-ui-bundle.js") ||
 			!strings.Contains(body, `integrity="`+page.ScriptIntegrity+`"`) ||
 			!strings.Contains(body, `integrity="`+page.StylesheetIntegrity+`"`) {
@@ -468,5 +472,41 @@ func TestDocumentationTemplateFailureIsInternalError(t *testing.T) {
 	if responseRecorder.Code != http.StatusInternalServerError ||
 		errorResponse.Error.Code != openapi.InternalError {
 		t.Errorf("got %d %+v, want a JSON 500", responseRecorder.Code, errorResponse)
+	}
+}
+
+func TestSwaggerInitializerIsServed(t *testing.T) {
+	responseRecorder := serve(testRouter(&fakeWeatherLooker{}), http.MethodGet,
+		"/swagger/swagger-initializer.js")
+	if responseRecorder.Code != http.StatusOK ||
+		responseRecorder.Header().Get("Content-Type") != "text/javascript; charset=utf-8" ||
+		!strings.Contains(responseRecorder.Body.String(), "dataset.specificationUrl") {
+		t.Errorf("GET /swagger/swagger-initializer.js = %d %q, want the initializer script",
+			responseRecorder.Code, responseRecorder.Header().Get("Content-Type"))
+	}
+}
+
+func TestSecurityHeadersAreSetAndReplaceable(t *testing.T) {
+	handler := SecurityHeaders(http.HandlerFunc(
+		func(responseWriter http.ResponseWriter, request *http.Request) {
+			if request.URL.Path == "/page" {
+				responseWriter.Header().Set("Content-Security-Policy", "default-src 'self'")
+			}
+		}))
+
+	headers := serve(handler, http.MethodGet, "/api").Header()
+	want := map[string]string{
+		"X-Content-Type-Options":  "nosniff",
+		"Referrer-Policy":         "no-referrer",
+		"Content-Security-Policy": apiContentSecurityPolicy,
+	}
+	for name, wantValue := range want {
+		if headers.Get(name) != wantValue {
+			t.Errorf("%s = %q, want %q", name, headers.Get(name), wantValue)
+		}
+	}
+	if policy := serve(handler, http.MethodGet, "/page").Header().Get(
+		"Content-Security-Policy"); policy != "default-src 'self'" {
+		t.Errorf("handler policy = %q, want the handler's own policy to win", policy)
 	}
 }

@@ -232,6 +232,7 @@ func TestRunServesEveryEndpoint(t *testing.T) {
 	if statusCode, _ := get(t, service.baseURL+"/livez"); statusCode != http.StatusOK {
 		t.Errorf("GET /livez status = %d, want 200", statusCode)
 	}
+	assertSecurityHeaders(t, service.baseURL+"/livez")
 	// The first probe round runs in the background right after startup.
 	waitForStatus(t, service.baseURL+"/ready", http.StatusOK)
 	statusCode, healthBody := get(t, service.baseURL+"/health")
@@ -339,6 +340,21 @@ func assertWeatherRequestLogged(t *testing.T, service *runningService) {
 		return
 	}
 	t.Errorf("no access log line for request e2e-request-42 in %q", service.output.String())
+}
+
+// assertSecurityHeaders checks that a response from the full middleware stack carries the
+// security headers.
+func assertSecurityHeaders(t *testing.T, url string) {
+	t.Helper()
+	response, err := http.Get(url)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+	_ = response.Body.Close()
+	if response.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		response.Header.Get("Content-Security-Policy") == "" {
+		t.Errorf("headers = %v, want nosniff and a Content-Security-Policy", response.Header)
+	}
 }
 
 // waitForStatus polls url until it answers wantStatusCode.

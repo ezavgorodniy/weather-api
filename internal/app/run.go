@@ -174,7 +174,8 @@ type handlerParts struct {
 }
 
 // newHandler builds the dependency graph behind the HTTP routes and wraps it in middleware.
-// Request order: tracing span, request ID, access log, panic recovery, route tracking, mux.
+// Request order: tracing span, request ID, security headers, access log, panic recovery,
+// route tracking, mux.
 func newHandler(parts handlerParts) (http.Handler, error) {
 	instruments, err := parts.newInstruments(parts.telemetry.Meter(), parts.telemetry.Tracer(),
 		parts.logger, parts.healthChecker)
@@ -211,6 +212,7 @@ func newHandler(parts handlerParts) (http.Handler, error) {
 	})
 	return parts.telemetry.InstrumentServer(serviceName, router,
 		observability.RequestID,
+		httpapi.SecurityHeaders,
 		observability.AccessLog(parts.logger),
 		httpapi.Recover(parts.logger),
 	), nil

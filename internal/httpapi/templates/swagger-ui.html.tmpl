@@ -8,13 +8,9 @@
     integrity="{{.StylesheetIntegrity}}" crossorigin="anonymous">
 </head>
 <body>
-  <div id="swagger-ui"></div>
+  <div id="swagger-ui" data-specification-url="{{.SpecificationURL}}"></div>
   <script src="{{.AssetBaseURL}}/swagger-ui-bundle.js"
     integrity="{{.ScriptIntegrity}}" crossorigin="anonymous"></script>
-  <script>
-    window.onload = function () {
-      SwaggerUIBundle({url: {{.SpecificationURL}}, dom_id: "#swagger-ui"});
-    };
-  </script>
+  <script src="{{.InitializerURL}}"></script>
 </body>
 </html>

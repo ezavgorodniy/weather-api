@@ -20,6 +20,7 @@ import (
 const (
 	pathDocumentation = "/swagger/"
 	pathSpecification = "/swagger/v1/openapi.yaml"
+	pathInitializer   = "/swagger/swagger-initializer.js"
 )
 
 // Routes outside the OpenAPI specification. The specified routes, such as
@@ -29,6 +30,7 @@ const (
 	RouteSpecification      = "GET " + pathSpecification
 	RouteDocumentation      = "GET " + pathDocumentation + "{$}"
 	RouteDocumentationIndex = "GET " + pathDocumentation + "index.html"
+	RouteInitializer        = "GET " + pathInitializer
 	// RouteDocumentationBare redirects /swagger to /swagger/, the address people type.
 	RouteDocumentationBare = "GET /swagger"
 )
@@ -99,6 +101,7 @@ func NewRouter(dependencies Dependencies) *http.ServeMux {
 
 	router.Handle(RouteMetrics, dependencies.MetricsHandler)
 	router.HandleFunc(RouteSpecification, serveSpecification)
+	router.HandleFunc(RouteInitializer, serveSwaggerInitializer)
 	documentation := &documentationHandler{
 		template:           swaggerUITemplate,
 		page:               documentationPage(),
