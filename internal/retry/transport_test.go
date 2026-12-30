@@ -54,17 +54,17 @@ func (transport *scriptedTransport) attempts() int {
 
 // retryLog records Observer calls.
 type retryLog struct {
-	mutex   sync.Mutex
-	reasons []string
+	mutex        sync.Mutex
+	reasons      []string
+	nextAttempts []int
 }
 
-func (log *retryLog) observe(_ context.Context, _ *http.Request, _ int, reason string) {
+func (log *retryLog) observe(_ context.Context, _ *http.Request, nextAttempt int, reason string) {
 	log.mutex.Lock()
 	defer log.mutex.Unlock()
 	log.reasons = append(log.reasons, reason)
+	log.nextAttempts = append(log.nextAttempts, nextAttempt)
 }
-
-func noJitter(time.Duration) time.Duration { return 0 }
 
 func testPolicy() Policy {
 	return Policy{
@@ -105,7 +105,7 @@ func TestRetriesTransientFailuresUntilSuccess(t *testing.T) {
 		{statusCode: http.StatusOK},
 	}}
 	observed := &retryLog{}
-	transport := NewTransport(upstream, testPolicy(), observed.observe, noJitter)
+	transport := NewTransport(upstream, testPolicy(), observed.observe)
 
 	result := send(t, transport, newGet(t))
 	if result.err != nil || result.statusCode != http.StatusOK {
@@ -121,11 +121,14 @@ func TestRetriesTransientFailuresUntilSuccess(t *testing.T) {
 	if !slices.Equal(observed.reasons, wantReasons) {
 		t.Errorf("reasons = %v, want %v", observed.reasons, wantReasons)
 	}
+	if wantAttempts := []int{2, 3}; !slices.Equal(observed.nextAttempts, wantAttempts) {
+		t.Errorf("next attempts = %v, want %v", observed.nextAttempts, wantAttempts)
+	}
 }
 
 func TestReturnsLastFailureWhenAttemptsRunOut(t *testing.T) {
 	upstream := &scriptedTransport{script: []scriptedAnswer{{statusCode: http.StatusBadGateway}}}
-	transport := NewTransport(upstream, testPolicy(), (&retryLog{}).observe, noJitter)
+	transport := NewTransport(upstream, testPolicy(), (&retryLog{}).observe)
 
 	result := send(t, transport, newGet(t))
 	if result.err != nil || result.statusCode != http.StatusBadGateway {
@@ -142,7 +145,7 @@ func TestDoesNotRetryNonTransientStatuses(t *testing.T) {
 		http.StatusNotImplemented,
 	} {
 		upstream := &scriptedTransport{script: []scriptedAnswer{{statusCode: statusCode}}}
-		transport := NewTransport(upstream, testPolicy(), (&retryLog{}).observe, noJitter)
+		transport := NewTransport(upstream, testPolicy(), (&retryLog{}).observe)
 
 		result := send(t, transport, newGet(t))
 		if result.statusCode != statusCode || upstream.attempts() != 1 {
@@ -160,7 +163,7 @@ func TestDoesNotRetryUnsafeRequests(t *testing.T) {
 	}
 	for name, request := range requests {
 		upstream := &scriptedTransport{script: []scriptedAnswer{{statusCode: http.StatusBadGateway}}}
-		transport := NewTransport(upstream, testPolicy(), (&retryLog{}).observe, noJitter)
+		transport := NewTransport(upstream, testPolicy(), (&retryLog{}).observe)
 
 		send(t, transport, request)
 		if upstream.attempts() != 1 {
@@ -177,7 +180,7 @@ func TestRetriesHungAttemptAfterAttemptTimeout(t *testing.T) {
 	policy := testPolicy()
 	policy.AttemptTimeout = 20 * time.Millisecond
 	observed := &retryLog{}
-	transport := NewTransport(upstream, policy, observed.observe, noJitter)
+	transport := NewTransport(upstream, policy, observed.observe)
 
 	result := send(t, transport, newGet(t))
 	if result.err != nil || result.statusCode != http.StatusOK {
@@ -191,7 +194,7 @@ func TestRetriesHungAttemptAfterAttemptTimeout(t *testing.T) {
 func TestStopsWhenCallerContextEnds(t *testing.T) {
 	t.Run("during an attempt", func(t *testing.T) {
 		upstream := &scriptedTransport{script: []scriptedAnswer{{waitForCancel: true}}}
-		transport := NewTransport(upstream, testPolicy(), (&retryLog{}).observe, noJitter)
+		transport := NewTransport(upstream, testPolicy(), (&retryLog{}).observe)
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		defer cancel()
@@ -209,7 +212,7 @@ func TestStopsWhenCallerContextEnds(t *testing.T) {
 		policy.MaxDelay = time.Hour
 		ctx, cancel := context.WithCancel(context.Background())
 		cancelOnRetry := func(context.Context, *http.Request, int, string) { cancel() }
-		transport := NewTransport(upstream, policy, cancelOnRetry, FullJitter)
+		transport := NewTransport(upstream, policy, cancelOnRetry)
 
 		err := send(t, transport, newGet(t).WithContext(ctx)).err
 		if !errors.Is(err, context.Canceled) || upstream.attempts() != 1 {
@@ -219,39 +222,33 @@ func TestStopsWhenCallerContextEnds(t *testing.T) {
 	})
 }
 
-func TestBackoffDoublesUpToMaximum(t *testing.T) {
-	transport := NewTransport(nil, Policy{
-		BaseDelay: 100 * time.Millisecond,
-		MaxDelay:  time.Second,
-	}, nil, nil)
+func TestTimeoutAfterLastAttemptLooksLikeADeadline(t *testing.T) {
+	upstream := &scriptedTransport{script: []scriptedAnswer{{waitForCancel: true}}}
+	policy := testPolicy()
+	policy.MaxAttempts = 1
+	policy.AttemptTimeout = 20 * time.Millisecond
+	transport := NewTransport(upstream, policy, (&retryLog{}).observe)
 
-	want := map[int]time.Duration{
-		1: 100 * time.Millisecond,
-		2: 200 * time.Millisecond,
-		4: 800 * time.Millisecond,
-		5: time.Second,
-		9: time.Second,
-	}
-	for attempt, wantDelay := range want {
-		if delay := transport.backoff(attempt); delay != wantDelay {
-			t.Errorf("backoff(%d) = %s, want %s", attempt, delay, wantDelay)
-		}
-	}
-
-	cappedBase := NewTransport(nil, Policy{BaseDelay: time.Second, MaxDelay: time.Millisecond},
-		nil, nil)
-	if delay := cappedBase.backoff(1); delay != time.Millisecond {
-		t.Errorf("backoff with base above maximum = %s, want the maximum", delay)
+	err := send(t, transport, newGet(t)).err
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want it to wrap context.DeadlineExceeded", err)
 	}
 }
 
-func TestFullJitterStaysInRange(t *testing.T) {
-	for range 100 {
-		if delay := FullJitter(10 * time.Millisecond); delay < 0 || delay > 10*time.Millisecond {
-			t.Fatalf("FullJitter() = %s, want within [0, 10ms]", delay)
-		}
+func TestRetryReasons(t *testing.T) {
+	testCases := []struct {
+		response *http.Response
+		err      error
+		want     string
+	}{
+		{err: context.DeadlineExceeded, want: ReasonAttemptTimeout},
+		{err: errors.New("reset"), want: ReasonTransportError},
+		{response: &http.Response{StatusCode: http.StatusBadGateway}, want: "status_502"},
 	}
-	if delay := FullJitter(0); delay != 0 {
-		t.Errorf("FullJitter(0) = %s, want 0", delay)
+	for _, testCase := range testCases {
+		if got := retryReason(testCase.response, testCase.err); got != testCase.want {
+			t.Errorf("retryReason(%v, %v) = %q, want %q",
+				testCase.response, testCase.err, got, testCase.want)
+		}
 	}
 }

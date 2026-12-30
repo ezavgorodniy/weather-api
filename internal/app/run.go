@@ -251,7 +251,7 @@ func newHandler(parts handlerParts) (http.Handler, error) {
 		AttemptTimeout: parts.serviceConfig.UpstreamAttemptTimeout,
 		BaseDelay:      parts.serviceConfig.UpstreamRetryBaseDelay,
 		MaxDelay:       parts.serviceConfig.UpstreamRetryMaxDelay,
-	}, instruments.RecordRetry, retry.FullJitter)
+	}, instruments.RecordRetry)
 
 	openMeteoClient := openmeteo.NewClient(
 		// The timeout bounds the whole call, retries and backoff included.

@@ -95,6 +95,7 @@ Settings are environment variables:
 - [ADR 0006: Swagger UI from a CDN](docs/adr/0006-swagger-ui-from-cdn.md): the `/swagger` paths, and the CDN dependency first accepted for the demonstration.
 - [ADR 0008: vendored Swagger UI](docs/adr/0008-vendored-swagger-ui.md): why Swagger UI now ships inside the binary.
 - [ADR 0009: health checker](docs/adr/0009-keep-health-checker.md): why the health checker stays hand-written.
+- [ADR 0010: retries with failsafe-go](docs/adr/0010-retries-with-failsafe-go.md): how the retry policy is implemented.
 - [ADR 0007: untrusted input](docs/adr/0007-untrusted-input-and-third-parties.md): validation, limits, and what is shared with third parties.
 - [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.
@@ -135,7 +136,8 @@ Planned work, in rough order:
   degraded rather than down, so a burst of traffic cannot take every replica out of rotation,
   and let caching keep outbound calls inside the vendor's quota.
 - **Circuit breaker.** Stop calling an upstream that is failing, instead of retrying every
-  request against it ([ADR 0003](docs/adr/0003-upstream-retries.md)).
+  request against it ([ADR 0003](docs/adr/0003-upstream-retries.md)). failsafe-go, which
+  already runs the retries, provides one ([ADR 0010](docs/adr/0010-retries-with-failsafe-go.md)).
 
 ### Optimisation
 

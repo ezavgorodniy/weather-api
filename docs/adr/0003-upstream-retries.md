@@ -5,7 +5,7 @@ audience: [reviewers, developers]
 
 # ADR 0003: Retry transient upstream failures with backoff
 
-Status: accepted
+Status: accepted. The implementation is superseded by [ADR 0010](0010-retries-with-failsafe-go.md); the policy stands.
 
 ## Context
 
