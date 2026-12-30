@@ -31,12 +31,16 @@ failure handling, and operational practice. The assignment text is in `docs/assi
 8. **No extra features yet.** Throttling/rate limiting is out of scope for the initial
    implementation. Add such features only when the user asks for them.
 9. **Always working.** Every commit builds, passes `make check`, and runs.
-10. **CI.** GitHub Actions run lint, unit tests with the coverage gate, and e2e tests on every push
-    and pull request.
+10. **CI.** `.github/workflows/ci.yml` runs lint (including the generated-code check), unit
+    tests with the coverage gate, and the e2e suite against the binary and the container image
+    on every push and pull request; the live Open-Meteo suite runs nightly and on demand. Pin
+    actions to commit SHAs.
 11. **API changes start in the spec.** Edit `api/openapi.yaml`, run `make generate`, then
     change the handler. Never edit `*.gen.go` by hand.
-12. **E2E tests.** `scripts/e2e.sh` runs the black-box suite in `test/e2e` locally against a stub
-    upstream (hermetic) or the real Open-Meteo (`E2E_LIVE=1`); CI runs the same script.
+12. **E2E tests.** `scripts/e2e.sh` runs the black-box suite in `test/e2e` against a stub
+    upstream (hermetic) or the real Open-Meteo (`E2E_LIVE=1`), and against the binary or the
+    image (`E2E_TARGET=docker`). It validates responses against `api/openapi.yaml`. CI runs
+    the same script.
 
 ## Skills setup (local only)
 

@@ -1,5 +1,7 @@
 # weather-api
 
+[![CI](https://github.com/ezavgorodniy/weather-api/actions/workflows/ci.yml/badge.svg)](https://github.com/ezavgorodniy/weather-api/actions/workflows/ci.yml)
+
 A Go HTTP service that returns the current weather for a named location, using the free
 [Open-Meteo](https://open-meteo.com/) API. It answers a take-home assessment for a Principal
 Infrastructure and Site Reliability Engineer role, so the focus is on what surrounds the vendor
@@ -40,6 +42,10 @@ To run it in a container instead, with Docker:
 make docker-run                        # builds weather-api:local and serves on :8080
 make e2e-docker                        # end-to-end suite against the container image
 ```
+
+[CI](.github/workflows/ci.yml) runs lint, the unit tests with the coverage gate, and the
+end-to-end suite against both the binary and the image on every push and pull request. A
+nightly run also tests against the real Open-Meteo.
 
 The image is a static binary on distroless, about 21 MB, running as a non-root user. Its
 `HEALTHCHECK` runs `weather-api healthcheck`, which probes `/livez`.
