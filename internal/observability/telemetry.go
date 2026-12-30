@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -28,6 +29,16 @@ import (
 
 // instrumentationScope names the meter and tracer this package hands out for domain telemetry.
 const instrumentationScope = "github.com/ezavgorodniy/weather-api"
+
+// Resource limits on telemetry, which records request data a client controls.
+const (
+	// maxSpanAttributeBytes truncates span attribute values, such as the request path and
+	// user agent, so an oversized request cannot hold megabytes in the export queue.
+	maxSpanAttributeBytes = 256
+	// maxConcurrentScrapes and scrapeTimeout bound the cost of /metrics requests.
+	maxConcurrentScrapes = 4
+	scrapeTimeout        = 10 * time.Second
+)
 
 // MetricsRegistry is where Prometheus collectors are registered and gathered from.
 // *prometheus.Registry satisfies it.
@@ -79,7 +90,12 @@ func NewTelemetry(options TelemetryOptions) (*Telemetry, error) {
 		}
 	}
 
-	tracerProviderOptions := []sdktrace.TracerProviderOption{sdktrace.WithResource(serviceResource)}
+	spanLimits := sdktrace.NewSpanLimits()
+	spanLimits.AttributeValueLengthLimit = maxSpanAttributeBytes
+	tracerProviderOptions := []sdktrace.TracerProviderOption{
+		sdktrace.WithResource(serviceResource),
+		sdktrace.WithRawSpanLimits(spanLimits),
+	}
 	if options.SpanExporter != nil {
 		tracerProviderOptions = append(tracerProviderOptions,
 			sdktrace.WithBatcher(options.SpanExporter))
@@ -91,11 +107,14 @@ func NewTelemetry(options TelemetryOptions) (*Telemetry, error) {
 			sdkmetric.WithResource(serviceResource),
 		),
 		tracerProvider: sdktrace.NewTracerProvider(tracerProviderOptions...),
-		propagator: propagation.NewCompositeTextMapPropagator(
-			propagation.TraceContext{}, propagation.Baggage{}),
+		// Only W3C trace context is accepted from callers. Baggage is not: nothing here uses
+		// it, and accepting it would let any client attach data to every downstream call.
+		propagator: propagation.TraceContext{},
 		metricsHandler: promhttp.HandlerFor(options.Registry, promhttp.HandlerOpts{
 			// Counts scrape failures in promhttp_metric_handler_errors_total.
-			Registry: options.Registry,
+			Registry:            options.Registry,
+			MaxRequestsInFlight: maxConcurrentScrapes,
+			Timeout:             scrapeTimeout,
 		}),
 	}, nil
 }
@@ -143,14 +162,15 @@ func (telemetry *Telemetry) InstrumentServer(
 	)
 }
 
-// InstrumentTransport wraps base so every upstream call produces a client span, propagates
-// the trace context, and records http.client.* metrics by upstream host.
+// InstrumentTransport wraps base so every upstream call produces a client span and records
+// http.client.* metrics by upstream host. No trace context is sent: the upstream is a third
+// party that does not take part in the trace, so the headers would only expose internal IDs.
 func (telemetry *Telemetry) InstrumentTransport(base http.RoundTripper) http.RoundTripper {
 	return otelhttp.NewTransport(
 		base,
 		otelhttp.WithMeterProvider(telemetry.meterProvider),
 		otelhttp.WithTracerProvider(telemetry.tracerProvider),
-		otelhttp.WithPropagators(telemetry.propagator),
+		otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()),
 	)
 }
 

@@ -18,6 +18,13 @@ const RequestIDHeader = "X-Request-ID"
 // line for its request.
 const maxRequestIDLength = 128
 
+// maxLoggedPathBytes caps the request path in the access log. Real paths are short; a client
+// sending a megabyte-long one should not get a megabyte-long log line.
+const maxLoggedPathBytes = 256
+
+// truncationMarker ends a value cut to fit a limit, so a reader knows it is incomplete.
+const truncationMarker = "...[truncated]"
+
 // Log attribute keys shared by every log line.
 const (
 	logKeyTraceID   = "trace_id"
@@ -166,7 +173,7 @@ func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 			// The mux sets request.Pattern while dispatching, so it is known here.
 			logger.LogAttrs(request.Context(), level, "request",
 				slog.String("method", request.Method),
-				slog.String("path", request.URL.Path),
+				slog.String("path", truncate(request.URL.Path, maxLoggedPathBytes)),
 				slog.String("route", request.Pattern),
 				slog.Int("status", statusCode),
 				durationMilliseconds(time.Since(startedAt)),
@@ -219,4 +226,13 @@ func (transport *loggingTransport) RoundTrip(request *http.Request) (*http.Respo
 // otherwise write integer nanoseconds, which are hard to read.
 func durationMilliseconds(duration time.Duration) slog.Attr {
 	return slog.Float64("duration_ms", float64(duration)/float64(time.Millisecond))
+}
+
+// truncate shortens value to at most maxBytes bytes plus truncationMarker. A rune cut in half
+// is left to the JSON handler, which replaces invalid UTF-8.
+func truncate(value string, maxBytes int) string {
+	if len(value) <= maxBytes {
+		return value
+	}
+	return value[:maxBytes] + truncationMarker
 }

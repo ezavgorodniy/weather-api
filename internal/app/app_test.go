@@ -607,3 +607,24 @@ func TestUpstreamClientDoesNotFollowRedirects(t *testing.T) {
 			response.StatusCode, internalTargetReached)
 	}
 }
+
+func TestServerRejectsOversizedHeaders(t *testing.T) {
+	service := startService(t, map[string]string{}, testDependencies(nil))
+
+	request, err := http.NewRequest(http.MethodGet, service.baseURL+"/livez", http.NoBody)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	request.Header.Set("X-Padding", strings.Repeat("a", 2*maxRequestHeaderBytes))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET /livez: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+		t.Errorf("status = %d, want %d", response.StatusCode, http.StatusRequestHeaderFieldsTooLarge)
+	}
+	if err := service.stop(t); err != nil {
+		t.Errorf("run() error = %v", err)
+	}
+}

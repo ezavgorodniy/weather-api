@@ -46,8 +46,11 @@ spans. Other `OTEL_EXPORTER_OTLP_*` variables, such as headers, are honored. A l
 
 - `GET /weather/{location}`: the server span.
 - `weather.Lookup`: the domain operation, with `outcome` and the location query.
-- A `GET` client span per try of the geocoding and forecast calls, which carry `traceparent`
-  upstream. A retried call has one span per try.
+- A `GET` client span per try of the geocoding and forecast calls. A retried call has one
+  span per try. No trace context is sent to Open-Meteo, which does not take part in the trace.
+
+The service continues a caller's W3C `traceparent` but ignores `baggage`. Span attribute values
+are truncated to 256 bytes.
 
 ## Logs
 
@@ -70,8 +73,8 @@ response header.
 | `handler panicked` | `error` | `panic`, `stack` |
 | `listening`, `stopped` | `info` | `address` |
 
-Requests to `/livez`, `/health`, `/ready`, and `/metrics` are not logged. Upstream query strings are left
-out of logs.
+Requests to `/livez`, `/health`, `/ready`, and `/metrics` are not logged. Upstream query
+strings are left out of logs, and the access log truncates paths longer than 256 bytes.
 
 ## Health
 

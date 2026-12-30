@@ -11,6 +11,10 @@ import (
 	"github.com/ezavgorodniy/weather-api/internal/config"
 )
 
+// maxRequestHeaderBytes caps request headers. The service needs only a few small headers;
+// net/http's default of 1 MiB lets each request carry far more data into logs and spans.
+const maxRequestHeaderBytes = 16 << 10
+
 // Drainer is told when shutdown begins, so readiness can report the service is going away.
 type Drainer interface {
 	StartDraining()
@@ -33,6 +37,7 @@ func NewServer(serviceConfig config.Config, handler http.Handler, drainer Draine
 			ReadTimeout:       serviceConfig.HTTPReadTimeout,
 			WriteTimeout:      serviceConfig.HTTPWriteTimeout,
 			IdleTimeout:       serviceConfig.HTTPIdleTimeout,
+			MaxHeaderBytes:    maxRequestHeaderBytes,
 		},
 		shutdownTimeout: serviceConfig.ShutdownTimeout,
 		drainer:         drainer,

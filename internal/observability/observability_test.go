@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -165,27 +166,82 @@ func TestInstrumentServerRecordsRouteMetricsAndSpans(t *testing.T) {
 	}
 }
 
-func TestInstrumentTransportRecordsClientMetricsAndPropagates(t *testing.T) {
+func TestInstrumentTransportRecordsClientMetricsWithoutPropagating(t *testing.T) {
 	telemetry := newTestTelemetry(t, tracetest.NewInMemoryExporter())
 
-	var receivedTraceParent string
+	var receivedHeaders http.Header
 	upstream := httptest.NewServer(http.HandlerFunc(
 		func(_ http.ResponseWriter, request *http.Request) {
-			receivedTraceParent = request.Header.Get("Traceparent")
+			receivedHeaders = request.Header.Clone()
 		}))
 	defer upstream.Close()
 
+	// The outgoing call is made inside a sampled span, so a propagating transport would
+	// send its context.
+	ctx, span := telemetry.Tracer().Start(context.Background(), "caller")
+	defer span.End()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream.URL, http.NoBody)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	request.Header.Set("Baggage", "tenant=internal")
 	client := &http.Client{Transport: telemetry.InstrumentTransport(http.DefaultTransport)}
-	response, err := client.Get(upstream.URL)
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("GET upstream: %v", err)
 	}
 	_ = response.Body.Close()
 
-	if receivedTraceParent == "" {
-		t.Error("upstream did not receive a traceparent header")
+	if traceParent := receivedHeaders.Get("Traceparent"); traceParent != "" {
+		t.Errorf("upstream received traceparent %q, want no trace context sent", traceParent)
 	}
 	assertContains(t, scrape(t, telemetry), "http_client_request_duration_seconds_count{")
+}
+
+func TestServerAcceptsTraceContextButNotBaggage(t *testing.T) {
+	telemetry := newTestTelemetry(t, tracetest.NewInMemoryExporter())
+
+	var spanContext trace.SpanContext
+	var baggageMembers int
+	router := http.NewServeMux()
+	router.HandleFunc("GET /items", func(_ http.ResponseWriter, request *http.Request) {
+		spanContext = trace.SpanContextFromContext(request.Context())
+		baggageMembers = baggage.FromContext(request.Context()).Len()
+	})
+	request := httptest.NewRequest(http.MethodGet, "/items", nil)
+	request.Header.Set("Traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	request.Header.Set("Baggage", "tenant=internal")
+	telemetry.InstrumentServer("test-operation", router).ServeHTTP(httptest.NewRecorder(), request)
+
+	if spanContext.TraceID().String() != "4bf92f3577b34da6a3ce929d0e0e4736" {
+		t.Errorf("trace ID = %s, want the caller's", spanContext.TraceID())
+	}
+	if baggageMembers != 0 {
+		t.Errorf("baggage has %d members, want the caller's baggage ignored", baggageMembers)
+	}
+}
+
+func TestSpanAttributesAreTruncated(t *testing.T) {
+	spanExporter := tracetest.NewInMemoryExporter()
+	telemetry := newTestTelemetry(t, spanExporter)
+	router := http.NewServeMux()
+	router.HandleFunc("GET /items", func(http.ResponseWriter, *http.Request) {})
+
+	request := httptest.NewRequest(http.MethodGet, "/items", nil)
+	request.Header.Set("User-Agent", strings.Repeat("a", 10*maxSpanAttributeBytes))
+	telemetry.InstrumentServer("test-operation", router).ServeHTTP(httptest.NewRecorder(), request)
+	flushSpans(t, telemetry)
+
+	spans := spanExporter.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("got %d spans, want 1", len(spans))
+	}
+	for _, attribute := range spans[0].Attributes {
+		if value := attribute.Value.String(); len(value) > maxSpanAttributeBytes {
+			t.Errorf("attribute %s is %d bytes, want at most %d",
+				attribute.Key, len(value), maxSpanAttributeBytes)
+		}
+	}
 }
 
 func TestInstrumentedLookerRecordsOutcomes(t *testing.T) {

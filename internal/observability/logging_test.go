@@ -291,3 +291,18 @@ func respondWith(statusCode int) roundTripperFunc {
 		return &http.Response{StatusCode: statusCode, Body: http.NoBody}, nil
 	}
 }
+
+func TestAccessLogTruncatesLongPaths(t *testing.T) {
+	output := &bytes.Buffer{}
+	handler := AccessLog(NewLogger(output, slog.LevelInfo))(http.NotFoundHandler())
+	longPath := "/weather/" + strings.Repeat("a", 4*maxLoggedPathBytes)
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, longPath, nil))
+
+	records := logRecords(t, output)
+	path, _ := records[0]["path"].(string)
+	if len(path) != maxLoggedPathBytes+len(truncationMarker) ||
+		!strings.HasSuffix(path, truncationMarker) {
+		t.Errorf("logged path is %d bytes, want %d ending in %q",
+			len(path), maxLoggedPathBytes+len(truncationMarker), truncationMarker)
+	}
+}
