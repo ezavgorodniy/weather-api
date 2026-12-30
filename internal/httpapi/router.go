@@ -17,8 +17,10 @@ import (
 // Routes outside the OpenAPI specification. The specified routes, such as
 // "GET /weather/{location}", are registered by the generated code.
 const (
+	pathSpecification = "/openapi.yaml"
+
 	RouteMetrics       = "GET /metrics"
-	RouteSpecification = "GET /openapi.yaml"
+	RouteSpecification = "GET " + pathSpecification
 	RouteDocumentation = "GET /docs"
 )
 
@@ -85,7 +87,10 @@ func NewRouter(dependencies Dependencies) *http.ServeMux {
 
 	router.Handle(RouteMetrics, dependencies.MetricsHandler)
 	router.HandleFunc(RouteSpecification, serveSpecification)
-	router.HandleFunc(RouteDocumentation, serveDocumentation)
+	router.Handle(RouteDocumentation, &documentationHandler{
+		template: swaggerUITemplate,
+		page:     documentationPage(),
+	})
 	return router
 }
 

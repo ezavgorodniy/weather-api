@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -388,10 +390,41 @@ func TestSpecificationAndDocumentation(t *testing.T) {
 	}
 
 	documentation := serve(router, http.MethodGet, "/docs")
-	body := documentation.Body.String()
-	if documentation.Code != http.StatusOK || !strings.Contains(body, `url: "/openapi.yaml"`) ||
-		!strings.Contains(body, `integrity="sha384-`) {
+	// Attribute values are entity-encoded, so compare against what a browser decodes.
+	body := html.UnescapeString(documentation.Body.String())
+	page := documentationPage()
+	if documentation.Code != http.StatusOK ||
+		documentation.Header().Get("Content-Type") != "text/html; charset=utf-8" ||
+		!strings.Contains(body, `url: "/openapi.yaml"`) ||
+		!strings.Contains(body, page.AssetBaseURL+"/swagger-ui-bundle.js") ||
+		!strings.Contains(body, `integrity="`+page.ScriptIntegrity+`"`) ||
+		!strings.Contains(body, `integrity="`+page.StylesheetIntegrity+`"`) {
 		t.Errorf("GET /docs = %d, want a Swagger UI page with pinned, hashed assets",
 			documentation.Code)
+	}
+}
+
+func TestDocumentationPageIsEscaped(t *testing.T) {
+	page := documentationPage()
+	page.Title = `<script>alert("title")</script>`
+	page.SpecificationURL = `"); alert("url`
+	handler := &documentationHandler{template: swaggerUITemplate, page: page}
+
+	body := serve(handler, http.MethodGet, "/docs").Body.String()
+	if strings.Contains(body, `<script>alert("title")`) || strings.Contains(body, `"); alert("url`) {
+		t.Errorf("page = %s, want both values escaped for their context", body)
+	}
+}
+
+func TestDocumentationTemplateFailureIsInternalError(t *testing.T) {
+	brokenTemplate := template.Must(template.New("broken").Parse("{{.NoSuchField}}"))
+	handler := &documentationHandler{template: brokenTemplate, page: documentationPage()}
+
+	responseRecorder := serve(handler, http.MethodGet, "/docs")
+	var errorResponse openapi.ErrorResponse
+	decodeBody(t, responseRecorder, &errorResponse)
+	if responseRecorder.Code != http.StatusInternalServerError ||
+		errorResponse.Error.Code != openapi.InternalError {
+		t.Errorf("got %d %+v, want a JSON 500", responseRecorder.Code, errorResponse)
 	}
 }
