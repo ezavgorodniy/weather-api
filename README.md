@@ -43,8 +43,9 @@ make docker-run                        # builds weather-api:local and serves on 
 make e2e-docker                        # end-to-end suite against the container image
 ```
 
-[CI](.github/workflows/ci.yml) runs lint, the unit tests with the coverage gate, and the
-end-to-end suite against both the binary and the image on every push and pull request. A
+[CI](.github/workflows/ci.yml) runs lint, a vulnerability check, the unit tests with the
+coverage gate, and the end-to-end suite against both the binary and the image on every push
+and pull request. It also scans the image with Trivy and publishes a CycloneDX SBOM. A
 nightly run also tests against the real Open-Meteo.
 
 The image is a static binary on distroless, about 21 MB, running as a non-root user.
@@ -133,7 +134,6 @@ Planned work, in rough order:
   request against it ([ADR 0003](docs/adr/0003-upstream-retries.md)).
 - **Admin listener.** Serve `/metrics` and the probes on a separate port that is not exposed
   publicly.
-- **Supply chain.** Scan the container image and publish an SBOM in CI.
 - **Self-hosted Swagger UI.** Embed the Swagger UI assets instead of loading them from a CDN
   ([ADR 0006](docs/adr/0006-swagger-ui-from-cdn.md)).
 

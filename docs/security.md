@@ -17,6 +17,8 @@ The code is checked in these ways:
 - `make check`, run in CI on every push: `govulncheck` for known vulnerabilities in reachable
   code, and golangci-lint with `gosec`, `staticcheck`, `errorlint`, `bodyclose`, and `noctx`.
 - Dependabot proposes updates for Go modules, base image digests, and GitHub Action SHAs.
+- CI scans the container image with Trivy, failing on high or critical vulnerabilities that
+  have a fix, and publishes a CycloneDX SBOM as a build artifact.
 - A line-by-line review of injection, SSRF, denial of service, information disclosure, supply
   chain, container, and CI risks. Its findings are fixed or listed under open risks below.
 - The Swagger UI Content Security Policy is checked in headless Chrome: the page renders with
@@ -49,7 +51,6 @@ These risks are known and not yet fixed:
 | Any client can exhaust the Open-Meteo quota: every distinct location is a new upstream call, and when the vendor starts refusing, health probes fail and every replica becomes unready | Client rate limiting belongs at the edge, in the gateway or ingress, not in the service; caching and treating a vendor `429` as degraded reduce the exposure inside it | [README TODO](../README.md#todo) |
 | `/metrics` and `/health` are on the public listener, exposing the Go version, upstream hosts, and dependency state | A separate admin port needs its own configuration and probes | [README TODO](../README.md#todo) |
 | The documentation page depends on jsDelivr | Accepted for the demonstration | [ADR 0006](adr/0006-swagger-ui-from-cdn.md) |
-| No container image scan or SBOM | Not yet added to CI | [README TODO](../README.md#todo) |
 
 ## Rules for the database phase
 
