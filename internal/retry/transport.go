@@ -21,6 +21,9 @@ const (
 	reasonStatusPrefix = "status_"
 )
 
+// maxDrainBytes caps how much of a failed response is read before retrying.
+const maxDrainBytes = 64 << 10
+
 // Policy bounds how a request is retried.
 type Policy struct {
 	// MaxAttempts is the total number of tries, including the first. 1 disables retries.
@@ -79,8 +82,9 @@ func (transport *Transport) RoundTrip(request *http.Request) (*http.Response, er
 		}
 
 		if response != nil {
-			// Drain so the connection can be reused for the next try.
-			_, _ = io.Copy(io.Discard, response.Body)
+			// Drain a bounded amount so the connection can usually be reused. A longer body is
+			// abandoned rather than read until the attempt deadline.
+			_, _ = io.CopyN(io.Discard, response.Body, maxDrainBytes)
 			_ = response.Body.Close()
 		}
 		transport.observer(request.Context(), request, attempt+1, reason)

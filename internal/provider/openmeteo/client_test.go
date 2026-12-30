@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ezavgorodniy/weather-api/internal/weather"
 )
@@ -291,5 +292,68 @@ func TestHealthChecks(t *testing.T) {
 	if err := unhealthy.client().CheckForecast(context.Background()); err == nil ||
 		!strings.HasPrefix(err.Error(), "forecast:") {
 		t.Errorf("CheckForecast() unhealthy error = %v, want a forecast error", err)
+	}
+}
+
+func TestGeocodeRejectsImplausibleResults(t *testing.T) {
+	testCases := map[string]string{
+		"no name":             `{"results":[{"name":"","latitude":1,"longitude":1}]}`,
+		"latitude too large":  `{"results":[{"name":"X","latitude":91,"longitude":1}]}`,
+		"longitude too small": `{"results":[{"name":"X","latitude":1,"longitude":-181}]}`,
+		"overlong country": `{"results":[{"name":"X","latitude":1,"longitude":1,"country":"` +
+			strings.Repeat("a", maxPlaceFieldBytes+1) + `"}]}`,
+	}
+	for name, body := range testCases {
+		t.Run(name, func(t *testing.T) {
+			upstream := newCannedUpstream(t, http.StatusOK, body)
+			_, err := upstream.client().Geocode(context.Background(), "X")
+			if !errors.Is(err, weather.ErrUpstreamUnavailable) {
+				t.Errorf("Geocode() error = %v, want ErrUpstreamUnavailable", err)
+			}
+		})
+	}
+}
+
+func TestGeocodeNeverReturnsInvalidUTF8(t *testing.T) {
+	// validateLocation relies on encoding/json replacing invalid bytes with U+FFFD.
+	upstream := newCannedUpstream(t, http.StatusOK,
+		"{\"results\":[{\"name\":\"Lon\xffdon\",\"latitude\":1,\"longitude\":1}]}")
+	location, err := upstream.client().Geocode(context.Background(), "London")
+	if err != nil || !utf8.ValidString(location.Name) {
+		t.Errorf("Geocode() = %q, %v; want valid UTF-8", location.Name, err)
+	}
+}
+
+func TestGeocodeAcceptsBoundaryCoordinates(t *testing.T) {
+	upstream := newCannedUpstream(t, http.StatusOK,
+		`{"results":[{"name":"Pole","latitude":-90,"longitude":180}]}`)
+	if _, err := upstream.client().Geocode(context.Background(), "Pole"); err != nil {
+		t.Errorf("Geocode() error = %v, want boundary coordinates accepted", err)
+	}
+}
+
+func TestConfiguredQueryParametersAreKept(t *testing.T) {
+	upstream := newCannedUpstream(t, http.StatusOK, londonGeocodingBody)
+	client := NewClient(upstream.server.Client(), upstream.server.URL+"/v1/search?apikey=secret",
+		upstream.server.URL)
+
+	if _, err := client.Geocode(context.Background(), "London"); err != nil {
+		t.Fatalf("Geocode() error = %v", err)
+	}
+	query := upstream.lastRequest.URL.Query()
+	if query.Get("apikey") != "secret" || query.Get("name") != "London" ||
+		upstream.lastRequest.URL.Path != "/v1/search" {
+		t.Errorf("request = %s, want the configured apikey kept beside the lookup parameters",
+			upstream.lastRequest.URL)
+	}
+}
+
+func TestUnbuildableRequestIsUpstreamUnavailable(t *testing.T) {
+	upstream := newCannedUpstream(t, http.StatusOK, londonGeocodingBody)
+	// A nil context is the one way a parsed URL still fails to become a request.
+	//nolint:staticcheck // SA1012: the nil context is the point of the test.
+	_, err := upstream.client().Geocode(nil, "London")
+	if !errors.Is(err, weather.ErrUpstreamUnavailable) || !strings.Contains(err.Error(), "build") {
+		t.Errorf("Geocode() error = %v, want a build-request ErrUpstreamUnavailable", err)
 	}
 }

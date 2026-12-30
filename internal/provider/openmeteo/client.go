@@ -28,6 +28,13 @@ const (
 	maxResponseBytes = 1 << 20
 	// maxErrorReasonBytes caps how much of an error body is quoted in an error message.
 	maxErrorReasonBytes = 512
+	// maxPlaceFieldBytes caps each text field of a geocoding result. Real values are far
+	// shorter; anything longer is a broken or hostile response, and would not fit the
+	// database columns that will store it.
+	maxPlaceFieldBytes = 200
+	// Valid coordinate ranges, in degrees.
+	maxAbsoluteLatitude  = 90
+	maxAbsoluteLongitude = 180
 )
 
 // Client calls the Open-Meteo APIs. It is safe for concurrent use.
@@ -79,14 +86,44 @@ func (client *Client) Geocode(ctx context.Context, name string) (weather.Locatio
 	}
 
 	bestMatch := response.Results[0]
-	return weather.Location{
+	location := weather.Location{
 		Name:      bestMatch.Name,
 		Region:    bestMatch.Admin1,
 		Country:   bestMatch.Country,
 		Latitude:  bestMatch.Latitude,
 		Longitude: bestMatch.Longitude,
 		Timezone:  bestMatch.Timezone,
-	}, nil
+	}
+	if err := validateLocation(location); err != nil {
+		return weather.Location{}, fmt.Errorf("geocoding: %w: %w", weather.ErrUpstreamUnavailable, err)
+	}
+	return location, nil
+}
+
+// validateLocation rejects a geocoding result the service should not pass on to clients or
+// storage: a missing name, implausibly long text, or coordinates outside the globe. Text is
+// always valid UTF-8, because encoding/json replaces invalid bytes with U+FFFD.
+func validateLocation(location weather.Location) error {
+	if location.Name == "" {
+		return errors.New("result has no name")
+	}
+	textFields := map[string]string{
+		"name":     location.Name,
+		"region":   location.Region,
+		"country":  location.Country,
+		"timezone": location.Timezone,
+	}
+	for fieldName, value := range textFields {
+		if len(value) > maxPlaceFieldBytes {
+			return fmt.Errorf("result %s is longer than %d bytes", fieldName, maxPlaceFieldBytes)
+		}
+	}
+	if location.Latitude < -maxAbsoluteLatitude || location.Latitude > maxAbsoluteLatitude ||
+		location.Longitude < -maxAbsoluteLongitude || location.Longitude > maxAbsoluteLongitude {
+		return fmt.Errorf("result coordinates (%v, %v) are out of range",
+			location.Latitude, location.Longitude)
+	}
+	return nil
 }
 
 // forecastResponse is the subset of the forecast API response the client reads. Current is a
@@ -176,8 +213,11 @@ func (client *Client) CheckForecast(ctx context.Context) error {
 func (client *Client) getJSON(
 	ctx context.Context, endpointURL string, query url.Values, target any,
 ) error {
-	request, err := http.NewRequestWithContext(
-		ctx, http.MethodGet, endpointURL+"?"+query.Encode(), http.NoBody)
+	requestURL, err := withQuery(endpointURL, query)
+	if err != nil {
+		return fmt.Errorf("%w: build request: %w", weather.ErrUpstreamUnavailable, err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, http.NoBody)
 	if err != nil {
 		return fmt.Errorf("%w: build request: %w", weather.ErrUpstreamUnavailable, err)
 	}
@@ -199,6 +239,21 @@ func (client *Client) getJSON(
 		return fmt.Errorf("%w: decode response: %w", weather.ErrUpstreamUnavailable, err)
 	}
 	return nil
+}
+
+// withQuery adds query to endpointURL, keeping any parameters the endpoint already has, such
+// as an API key in the configured URL.
+func withQuery(endpointURL string, query url.Values) (string, error) {
+	parsedURL, err := url.Parse(endpointURL)
+	if err != nil {
+		return "", err
+	}
+	mergedQuery := parsedURL.Query()
+	for key, values := range query {
+		mergedQuery[key] = values
+	}
+	parsedURL.RawQuery = mergedQuery.Encode()
+	return parsedURL.String(), nil
 }
 
 // classifyTransportError separates timeouts, which callers report as 504, from every other

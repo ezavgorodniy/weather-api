@@ -78,10 +78,16 @@ func TestLookupReturnsReportWithDescription(t *testing.T) {
 
 func TestLookupRejectsInvalidLocations(t *testing.T) {
 	testCases := map[string]string{
-		"empty":             "",
-		"only whitespace":   "   ",
-		"too long":          strings.Repeat("a", MaxLocationLength+1),
-		"control character": "Lon\x00don",
+		"empty":                  "",
+		"only whitespace":        "   ",
+		"too long":               strings.Repeat("a", MaxLocationLength+1),
+		"control character":      "Lon\x00don",
+		"invalid UTF-8":          "Lon\xffdon",
+		"right-to-left override": "Lon\u202Edon",
+		"left-to-right mark":     "Lon\u200Edon",
+		"bidi isolate":           "\u2066London\u2069",
+		"zero-width space":       "Lon\u200Bdon",
+		"byte order mark":        "\uFEFFLondon",
 	}
 
 	for name, rawLocation := range testCases {
@@ -96,6 +102,19 @@ func TestLookupRejectsInvalidLocations(t *testing.T) {
 				t.Errorf("geocoder was called with %q for invalid input", geocoder.receivedName)
 			}
 		})
+	}
+}
+
+func TestLookupAcceptsRealPlaceNameCharacters(t *testing.T) {
+	// Apostrophes and hyphens are ordinary in place names, and Persian names use the
+	// zero-width non-joiner, U+200C.
+	for _, placeName := range []string{"O'Fallon", "Stratford-upon-Avon", "Zürich", "بندر\u200cعباس"} {
+		geocoder := &fakeGeocoder{}
+		_, err := NewService(geocoder, &fakeConditionsFetcher{}).Lookup(context.Background(), placeName)
+		if err != nil || geocoder.receivedName != placeName {
+			t.Errorf("Lookup(%q) error = %v, geocoder got %q; want it passed through",
+				placeName, err, geocoder.receivedName)
+		}
 	}
 }
 

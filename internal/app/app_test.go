@@ -580,7 +580,30 @@ func TestServeDrainsAndReportsShutdownTimeout(t *testing.T) {
 func TestUpstreamTransportPoolsConnections(t *testing.T) {
 	transport := newUpstreamTransport()
 	if transport.MaxIdleConnsPerHost != upstreamMaxIdleConnectionsPerHost ||
+		transport.MaxConnsPerHost != upstreamMaxConnectionsPerHost ||
 		transport.TLSHandshakeTimeout != upstreamTLSHandshakeTimeout {
 		t.Errorf("transport = %+v, want the upstream pool settings", transport)
+	}
+}
+
+func TestUpstreamClientDoesNotFollowRedirects(t *testing.T) {
+	internalTargetReached := false
+	internalTarget := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		internalTargetReached = true
+	}))
+	defer internalTarget.Close()
+	redirectingUpstream := httptest.NewServer(
+		http.RedirectHandler(internalTarget.URL, http.StatusFound))
+	defer redirectingUpstream.Close()
+
+	client := newUpstreamClient(time.Second, newUpstreamTransport())
+	response, err := client.Get(redirectingUpstream.URL)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusFound || internalTargetReached {
+		t.Errorf("status = %d, target reached = %v; want the 302 returned, not followed",
+			response.StatusCode, internalTargetReached)
 	}
 }

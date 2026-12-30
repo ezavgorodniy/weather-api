@@ -225,6 +225,14 @@ func TestWeatherErrors(t *testing.T) {
 			wantStatusCode: http.StatusBadRequest, wantErrorCode: "invalid_location",
 		},
 		{
+			name: "invalid UTF-8", method: http.MethodGet, path: "/weather/Lon%FFdon",
+			wantStatusCode: http.StatusBadRequest, wantErrorCode: "invalid_location",
+		},
+		{
+			name: "right-to-left override", method: http.MethodGet, path: "/weather/Lon%E2%80%AEdon",
+			wantStatusCode: http.StatusBadRequest, wantErrorCode: "invalid_location",
+		},
+		{
 			name: "forecast outage", method: http.MethodGet, path: "/weather/Brokenville",
 			stubOnly: true, wantStatusCode: http.StatusBadGateway,
 			wantErrorCode: "upstream_unavailable",

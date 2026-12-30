@@ -33,8 +33,11 @@ const serviceName = "weather-api"
 const (
 	upstreamMaxIdleConnections        = 20
 	upstreamMaxIdleConnectionsPerHost = 10
-	upstreamIdleConnectionTimeout     = 90 * time.Second
-	upstreamTLSHandshakeTimeout       = 5 * time.Second
+	// upstreamMaxConnectionsPerHost caps outbound connections, so a burst of lookups cannot
+	// open an unbounded number of them to Open-Meteo.
+	upstreamMaxConnectionsPerHost = 50
+	upstreamIdleConnectionTimeout = 90 * time.Second
+	upstreamTLSHandshakeTimeout   = 5 * time.Second
 )
 
 // spanExporterFactory creates the exporter that ships spans to endpointURL.
@@ -191,8 +194,8 @@ func newHandler(parts handlerParts) (http.Handler, error) {
 	}, instruments.RecordRetry, retry.FullJitter)
 
 	openMeteoClient := openmeteo.NewClient(
-		// Timeout bounds the whole call, retries and backoff included.
-		&http.Client{Timeout: parts.serviceConfig.UpstreamTimeout, Transport: retryingTransport},
+		// The timeout bounds the whole call, retries and backoff included.
+		newUpstreamClient(parts.serviceConfig.UpstreamTimeout, retryingTransport),
 		parts.serviceConfig.GeocodingURL,
 		parts.serviceConfig.ForecastURL,
 	)
@@ -222,7 +225,7 @@ const (
 // retries, so health reflects what the upstream is doing rather than what retries hide.
 func newHealthChecker(serviceConfig config.Config, logger *slog.Logger) *health.Checker {
 	probeClient := openmeteo.NewClient(
-		&http.Client{Timeout: serviceConfig.HealthCheckTimeout, Transport: newUpstreamTransport()},
+		newUpstreamClient(serviceConfig.HealthCheckTimeout, newUpstreamTransport()),
 		serviceConfig.GeocodingURL,
 		serviceConfig.ForecastURL,
 	)
@@ -237,6 +240,20 @@ func newHealthChecker(serviceConfig config.Config, logger *slog.Logger) *health.
 	})
 }
 
+// newUpstreamClient returns a client for Open-Meteo that does not follow redirects. The API
+// never redirects, so a redirect means a compromised or misconfigured upstream, and following
+// it could send the service to an internal address. The 3xx response is returned instead,
+// and the provider reports it as an upstream failure.
+func newUpstreamClient(timeout time.Duration, transport http.RoundTripper) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 // newUpstreamTransport returns the connection-level transport for upstream calls. It is
 // built explicitly rather than cloned from http.DefaultTransport so that no other package can
 // change its behavior.
@@ -246,6 +263,7 @@ func newUpstreamTransport() *http.Transport {
 		ForceAttemptHTTP2:   true,
 		MaxIdleConns:        upstreamMaxIdleConnections,
 		MaxIdleConnsPerHost: upstreamMaxIdleConnectionsPerHost,
+		MaxConnsPerHost:     upstreamMaxConnectionsPerHost,
 		IdleConnTimeout:     upstreamIdleConnectionTimeout,
 		TLSHandshakeTimeout: upstreamTLSHandshakeTimeout,
 	}

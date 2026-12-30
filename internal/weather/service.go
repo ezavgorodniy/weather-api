@@ -46,9 +46,24 @@ func (service *Service) Lookup(ctx context.Context, rawLocation string) (Report,
 	return Report{Location: location, Current: conditions}, nil
 }
 
-// normalizeLocation trims surrounding whitespace and rejects empty, overlong, or
-// control-character input before it is sent anywhere.
+// Invisible characters rejected in a location besides control and bidirectional-text
+// characters. They are used to make different strings look identical; place names need none.
+const (
+	zeroWidthSpace = '\u200B'
+	byteOrderMark  = '\uFEFF'
+)
+
+// normalizeLocation trims surrounding whitespace and rejects input that is empty, overlong,
+// not valid UTF-8, or contains control or invisible formatting characters, before it is sent
+// or stored anywhere. Databases reject or silently truncate invalid UTF-8, and
+// bidirectional-text controls can make logged text read differently from what it is.
+//
+// Apostrophes, hyphens, and the zero-width non-joiner stay allowed: they appear in real place
+// names, such as O'Fallon or Persian names. Storage must use bound parameters, not escaping.
 func normalizeLocation(rawLocation string) (string, error) {
+	if !utf8.ValidString(rawLocation) {
+		return "", fmt.Errorf("%w: not valid UTF-8", ErrInvalidLocation)
+	}
 	locationQuery := strings.TrimSpace(rawLocation)
 	if locationQuery == "" {
 		return "", fmt.Errorf("%w: must not be empty", ErrInvalidLocation)
@@ -59,5 +74,15 @@ func normalizeLocation(rawLocation string) (string, error) {
 	if strings.IndexFunc(locationQuery, unicode.IsControl) >= 0 {
 		return "", fmt.Errorf("%w: contains control characters", ErrInvalidLocation)
 	}
+	if strings.IndexFunc(locationQuery, isInvisibleFormatting) >= 0 {
+		return "", fmt.Errorf("%w: contains invisible formatting characters", ErrInvalidLocation)
+	}
 	return locationQuery, nil
+}
+
+// isInvisibleFormatting reports bidirectional-text controls, such as U+202E RIGHT-TO-LEFT
+// OVERRIDE, and the other invisible characters rejected in a location.
+func isInvisibleFormatting(character rune) bool {
+	return unicode.Is(unicode.Bidi_Control, character) ||
+		character == zeroWidthSpace || character == byteOrderMark
 }
