@@ -37,11 +37,42 @@ const (
 	maxAbsoluteLongitude = 180
 )
 
+// Endpoints, as reported to a CallRecorder.
+const (
+	EndpointGeocoding = "geocoding"
+	EndpointForecast  = "forecast"
+)
+
+// Call outcomes, as reported to a CallRecorder. They are a fixed set, so a metric labelled
+// with them has bounded cardinality whatever the upstream sends.
+const (
+	OutcomeSuccess  = "success"
+	OutcomeNotFound = "not_found"
+	// OutcomeTimeout is a call that ran out of time, including every retry.
+	OutcomeTimeout = "timeout"
+	// OutcomeCanceled is a call abandoned by its caller, which says nothing about the upstream.
+	OutcomeCanceled       = "canceled"
+	OutcomeTransportError = "transport_error"
+	OutcomeRateLimited    = "rate_limited"
+	OutcomeServerError    = "server_error"
+	OutcomeClientError    = "client_error"
+	// OutcomeInvalidResponse is a response that could not be used: an unexpected status, a
+	// body that does not decode, or values that fail validation.
+	OutcomeInvalidResponse = "invalid_response"
+	// OutcomeError is any other failure, such as a request that could not be built.
+	OutcomeError = "error"
+)
+
+// CallRecorder is told the outcome and duration of every call to an endpoint, after retries.
+// It must be safe for concurrent use.
+type CallRecorder func(ctx context.Context, endpoint, outcome string, duration time.Duration)
+
 // Client calls the Open-Meteo APIs. It is safe for concurrent use.
 type Client struct {
 	httpClient   *http.Client
 	geocodingURL string
 	forecastURL  string
+	recordCall   CallRecorder
 }
 
 var (
@@ -49,10 +80,57 @@ var (
 	_ weather.ConditionsFetcher = (*Client)(nil)
 )
 
-// NewClient returns a Client that sends requests through httpClient. The caller owns the
-// client's timeout and transport, so it can share connection pools and instrumentation.
-func NewClient(httpClient *http.Client, geocodingURL, forecastURL string) *Client {
-	return &Client{httpClient: httpClient, geocodingURL: geocodingURL, forecastURL: forecastURL}
+// NewClient returns a Client that sends requests through httpClient and reports every call
+// to recordCall, which may be nil. The caller owns the client's timeout and transport, so it
+// can share connection pools and instrumentation.
+func NewClient(
+	httpClient *http.Client, geocodingURL, forecastURL string, recordCall CallRecorder,
+) *Client {
+	if recordCall == nil {
+		recordCall = func(context.Context, string, string, time.Duration) {}
+	}
+	return &Client{
+		httpClient:   httpClient,
+		geocodingURL: geocodingURL,
+		forecastURL:  forecastURL,
+		recordCall:   recordCall,
+	}
+}
+
+// callError marks an error with the outcome it is reported as. It wraps the error, so the
+// weather sentinels it carries still match.
+type callError struct {
+	outcome string
+	err     error
+}
+
+func (failure *callError) Error() string { return failure.err.Error() }
+
+func (failure *callError) Unwrap() error { return failure.err }
+
+// failed marks err with outcome.
+func failed(outcome string, err error) error {
+	return &callError{outcome: outcome, err: err}
+}
+
+// record reports a call to endpoint that started at startedAt and returned err.
+func (client *Client) record(ctx context.Context, endpoint string, startedAt time.Time, err error) {
+	client.recordCall(ctx, endpoint, outcomeOf(err), time.Since(startedAt))
+}
+
+// outcomeOf names the outcome of a call that returned err.
+func outcomeOf(err error) string {
+	var failure *callError
+	switch {
+	case err == nil:
+		return OutcomeSuccess
+	case errors.Is(err, weather.ErrLocationNotFound):
+		return OutcomeNotFound
+	case errors.As(err, &failure):
+		return failure.outcome
+	default:
+		return OutcomeError
+	}
 }
 
 // geocodingResponse is the subset of the geocoding API response the client reads.
@@ -69,7 +147,12 @@ type geocodingResponse struct {
 
 // Geocode resolves name to the best-matching place. Open-Meteo reports "no match" as a
 // successful response with no results, which becomes weather.ErrLocationNotFound.
-func (client *Client) Geocode(ctx context.Context, name string) (weather.Location, error) {
+func (client *Client) Geocode(
+	ctx context.Context, name string,
+) (location weather.Location, err error) {
+	defer func(startedAt time.Time) {
+		client.record(ctx, EndpointGeocoding, startedAt, err)
+	}(time.Now())
 	query := url.Values{
 		"name":     {name},
 		"count":    {"1"},
@@ -86,7 +169,7 @@ func (client *Client) Geocode(ctx context.Context, name string) (weather.Locatio
 	}
 
 	bestMatch := response.Results[0]
-	location := weather.Location{
+	location = weather.Location{
 		Name:      bestMatch.Name,
 		Region:    bestMatch.Admin1,
 		Country:   bestMatch.Country,
@@ -95,7 +178,8 @@ func (client *Client) Geocode(ctx context.Context, name string) (weather.Locatio
 		Timezone:  bestMatch.Timezone,
 	}
 	if err := validateLocation(location); err != nil {
-		return weather.Location{}, fmt.Errorf("geocoding: %w: %w", weather.ErrUpstreamUnavailable, err)
+		return weather.Location{}, failed(OutcomeInvalidResponse,
+			fmt.Errorf("geocoding: %w: %w", weather.ErrUpstreamUnavailable, err))
 	}
 	return location, nil
 }
@@ -145,7 +229,10 @@ type forecastResponse struct {
 // defaults: degrees Celsius, percent, km/h, and degrees.
 func (client *Client) CurrentConditions(
 	ctx context.Context, latitude, longitude float64,
-) (weather.Conditions, error) {
+) (conditions weather.Conditions, err error) {
+	defer func(startedAt time.Time) {
+		client.record(ctx, EndpointForecast, startedAt, err)
+	}(time.Now())
 	query := url.Values{
 		"latitude":   {strconv.FormatFloat(latitude, 'f', -1, 64)},
 		"longitude":  {strconv.FormatFloat(longitude, 'f', -1, 64)},
@@ -158,8 +245,8 @@ func (client *Client) CurrentConditions(
 		return weather.Conditions{}, fmt.Errorf("forecast: %w", err)
 	}
 	if response.Current == nil {
-		return weather.Conditions{}, fmt.Errorf(
-			"forecast: %w: response has no current block", weather.ErrUpstreamUnavailable)
+		return weather.Conditions{}, failed(OutcomeInvalidResponse, fmt.Errorf(
+			"forecast: %w: response has no current block", weather.ErrUpstreamUnavailable))
 	}
 
 	current := response.Current
@@ -183,7 +270,10 @@ const (
 )
 
 // CheckGeocoding returns nil when the geocoding API answers a known query successfully.
-func (client *Client) CheckGeocoding(ctx context.Context) error {
+func (client *Client) CheckGeocoding(ctx context.Context) (err error) {
+	defer func(startedAt time.Time) {
+		client.record(ctx, EndpointGeocoding, startedAt, err)
+	}(time.Now())
 	var response geocodingResponse
 	query := url.Values{"name": {probePlaceName}, "count": {"1"}}
 	if err := client.getJSON(ctx, client.geocodingURL, query, &response); err != nil {
@@ -193,7 +283,10 @@ func (client *Client) CheckGeocoding(ctx context.Context) error {
 }
 
 // CheckForecast returns nil when the forecast API answers a minimal query successfully.
-func (client *Client) CheckForecast(ctx context.Context) error {
+func (client *Client) CheckForecast(ctx context.Context) (err error) {
+	defer func(startedAt time.Time) {
+		client.record(ctx, EndpointForecast, startedAt, err)
+	}(time.Now())
 	var response forecastResponse
 	// Same time format as CurrentConditions, because the response decodes into the same type.
 	query := url.Values{
@@ -209,17 +302,20 @@ func (client *Client) CheckForecast(ctx context.Context) error {
 }
 
 // getJSON sends a GET to endpointURL with query and decodes a 2xx JSON body into target.
-// Every failure wraps weather.ErrUpstreamTimeout or weather.ErrUpstreamUnavailable.
+// Every failure wraps weather.ErrUpstreamTimeout or weather.ErrUpstreamUnavailable, and is
+// marked with its outcome.
 func (client *Client) getJSON(
 	ctx context.Context, endpointURL string, query url.Values, target any,
 ) error {
 	requestURL, err := withQuery(endpointURL, query)
 	if err != nil {
-		return fmt.Errorf("%w: build request: %w", weather.ErrUpstreamUnavailable, err)
+		return failed(OutcomeError,
+			fmt.Errorf("%w: build request: %w", weather.ErrUpstreamUnavailable, err))
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, http.NoBody)
 	if err != nil {
-		return fmt.Errorf("%w: build request: %w", weather.ErrUpstreamUnavailable, err)
+		return failed(OutcomeError,
+			fmt.Errorf("%w: build request: %w", weather.ErrUpstreamUnavailable, err))
 	}
 	request.Header.Set("Accept", "application/json")
 
@@ -231,12 +327,13 @@ func (client *Client) getJSON(
 
 	limitedBody := io.LimitReader(response.Body, maxResponseBytes)
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("%w: status %d: %s",
-			weather.ErrUpstreamUnavailable, response.StatusCode, errorReason(limitedBody))
+		return failed(statusOutcome(response.StatusCode), fmt.Errorf("%w: status %d: %s",
+			weather.ErrUpstreamUnavailable, response.StatusCode, errorReason(limitedBody)))
 	}
 
 	if err := json.NewDecoder(limitedBody).Decode(target); err != nil {
-		return fmt.Errorf("%w: decode response: %w", weather.ErrUpstreamUnavailable, err)
+		return failed(OutcomeInvalidResponse,
+			fmt.Errorf("%w: decode response: %w", weather.ErrUpstreamUnavailable, err))
 	}
 	return nil
 }
@@ -256,15 +353,36 @@ func withQuery(endpointURL string, query url.Values) (string, error) {
 	return parsedURL.String(), nil
 }
 
+// statusOutcome names the outcome of a call answered with a status other than 2xx.
+func statusOutcome(statusCode int) string {
+	switch {
+	case statusCode == http.StatusTooManyRequests:
+		return OutcomeRateLimited
+	case statusCode >= http.StatusInternalServerError:
+		return OutcomeServerError
+	case statusCode >= http.StatusBadRequest:
+		return OutcomeClientError
+	default:
+		// 1xx and 3xx: the client follows no redirects, and the API sends none.
+		return OutcomeInvalidResponse
+	}
+}
+
 // classifyTransportError separates timeouts, which callers report as 504, from every other
-// transport failure. Both the client's own timeout and an expired request context count.
+// transport failure. Both the client's own timeout and an expired request context count. A
+// cancelled call is reported separately, because the caller ended it, not the upstream.
 func classifyTransportError(err error) error {
 	var networkError net.Error
-	if errors.Is(err, context.DeadlineExceeded) ||
-		(errors.As(err, &networkError) && networkError.Timeout()) {
-		return fmt.Errorf("%w: %w", weather.ErrUpstreamTimeout, err)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return failed(OutcomeCanceled, fmt.Errorf("%w: %w", weather.ErrUpstreamUnavailable, err))
+	case errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &networkError) && networkError.Timeout()):
+		return failed(OutcomeTimeout, fmt.Errorf("%w: %w", weather.ErrUpstreamTimeout, err))
+	default:
+		return failed(OutcomeTransportError,
+			fmt.Errorf("%w: %w", weather.ErrUpstreamUnavailable, err))
 	}
-	return fmt.Errorf("%w: %w", weather.ErrUpstreamUnavailable, err)
 }
 
 // errorReason extracts Open-Meteo's {"error": true, "reason": "..."} message from an error

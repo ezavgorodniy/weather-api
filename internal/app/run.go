@@ -58,6 +58,9 @@ type instrumentsFactory func(
 	healthReporter observability.HealthReporter,
 ) (*observability.Instruments, error)
 
+// upstreamMetricsFactory creates the metrics of upstream calls and requests.
+type upstreamMetricsFactory func(meter metric.Meter) (*observability.UpstreamMetrics, error)
+
 // cacheStoreFactory creates the store the caches share, and a function that releases it.
 type cacheStoreFactory func(maxEntries int) (store.StoreInterface, func(), error)
 
@@ -71,24 +74,26 @@ type lookupLogMigrator func(ctx context.Context, database *sql.DB, files fs.FS) 
 
 // runDependencies are the collaborators Run creates for production and tests replace.
 type runDependencies struct {
-	openLookupLog    lookupLogOpener
-	migrateLookupLog lookupLogMigrator
-	newCacheStore    cacheStoreFactory
-	metricsRegistry  observability.MetricsRegistry
-	newSpanExporter  spanExporterFactory
-	newInstruments   instrumentsFactory
+	openLookupLog      lookupLogOpener
+	migrateLookupLog   lookupLogMigrator
+	newCacheStore      cacheStoreFactory
+	metricsRegistry    observability.MetricsRegistry
+	newSpanExporter    spanExporterFactory
+	newInstruments     instrumentsFactory
+	newUpstreamMetrics upstreamMetricsFactory
 }
 
 // Run loads configuration from environment, starts the HTTP server, and blocks
 // until ctx is cancelled and the server has shut down. JSON logs go to output.
 func Run(ctx context.Context, environment config.Environment, output io.Writer) error {
 	return run(ctx, environment, output, runDependencies{
-		metricsRegistry:  prometheus.NewRegistry(),
-		newSpanExporter:  newOTLPSpanExporter,
-		newInstruments:   observability.NewInstruments,
-		newCacheStore:    cache.NewMemoryStore,
-		openLookupLog:    lookuplog.Open,
-		migrateLookupLog: lookuplog.Migrate,
+		metricsRegistry:    prometheus.NewRegistry(),
+		newSpanExporter:    newOTLPSpanExporter,
+		newInstruments:     observability.NewInstruments,
+		newUpstreamMetrics: observability.NewUpstreamMetrics,
+		newCacheStore:      cache.NewMemoryStore,
+		openLookupLog:      lookuplog.Open,
+		migrateLookupLog:   lookuplog.Migrate,
 	})
 }
 
@@ -126,9 +131,15 @@ func run(
 		}
 	}()
 
+	// Created before the health checker, because probes are upstream requests too.
+	upstreamMetrics, err := dependencies.newUpstreamMetrics(telemetry.Meter())
+	if err != nil {
+		return err
+	}
 	readiness := &httpapi.Readiness{}
-	healthChecker := newHealthChecker(serviceConfig, logger)
+	healthChecker := newHealthChecker(serviceConfig, logger, upstreamMetrics)
 	handler, closeHandler, err := newHandler(ctx, handlerParts{
+		upstreamMetrics:  upstreamMetrics,
 		serviceConfig:    serviceConfig,
 		telemetry:        telemetry,
 		readiness:        readiness,
@@ -251,6 +262,7 @@ func newTelemetry(
 
 // handlerParts are the inputs newHandler assembles into the HTTP handler.
 type handlerParts struct {
+	upstreamMetrics  *observability.UpstreamMetrics
 	serviceConfig    config.Config
 	telemetry        *observability.Telemetry
 	readiness        *httpapi.Readiness
@@ -278,9 +290,12 @@ func newHandler(ctx context.Context, parts handlerParts) (http.Handler, func(), 
 	}
 
 	// Retry wraps the instrumented transport so every attempt gets its own client span,
-	// metric sample, and log line. Logging sits inside the span so it carries the trace ID.
+	// metric sample, log line, and request count. Logging sits inside the span so it carries
+	// the trace ID.
 	instrumentedTransport := parts.telemetry.InstrumentTransport(
-		observability.NewLoggingTransport(newUpstreamTransport(), parts.logger))
+		observability.NewLoggingTransport(
+			parts.upstreamMetrics.CountRequests(newUpstreamTransport(), observability.PurposeLookup),
+			parts.logger))
 	retryingTransport := retry.NewTransport(instrumentedTransport, retry.Policy{
 		MaxAttempts:    parts.serviceConfig.UpstreamMaxAttempts,
 		AttemptTimeout: parts.serviceConfig.UpstreamAttemptTimeout,
@@ -293,6 +308,7 @@ func newHandler(ctx context.Context, parts handlerParts) (http.Handler, func(), 
 		newUpstreamClient(parts.serviceConfig.UpstreamTimeout, retryingTransport),
 		parts.serviceConfig.GeocodingURL,
 		parts.serviceConfig.ForecastURL,
+		parts.upstreamMetrics.CallRecorder(observability.PurposeLookup),
 	)
 	cacheStore, closeCacheStore, err := parts.newCacheStore(parts.serviceConfig.CacheMaxEntries)
 	if err != nil {
@@ -412,12 +428,18 @@ const (
 )
 
 // newHealthChecker probes both Open-Meteo endpoints through a client of its own, with no
-// retries, so health reflects what the upstream is doing rather than what retries hide.
-func newHealthChecker(serviceConfig config.Config, logger *slog.Logger) *health.Checker {
+// retries, so health reflects what the upstream is doing rather than what retries hide. Its
+// calls and requests are counted apart from lookups.
+func newHealthChecker(
+	serviceConfig config.Config, logger *slog.Logger, upstreamMetrics *observability.UpstreamMetrics,
+) *health.Checker {
+	probeTransport := upstreamMetrics.CountRequests(
+		newUpstreamTransport(), observability.PurposeHealthProbe)
 	probeClient := openmeteo.NewClient(
-		newUpstreamClient(serviceConfig.HealthCheckTimeout, newUpstreamTransport()),
+		newUpstreamClient(serviceConfig.HealthCheckTimeout, probeTransport),
 		serviceConfig.GeocodingURL,
 		serviceConfig.ForecastURL,
+		upstreamMetrics.CallRecorder(observability.PurposeHealthProbe),
 	)
 	return health.NewChecker([]health.Check{
 		{Name: dependencyGeocoding, Probe: probeClient.CheckGeocoding},

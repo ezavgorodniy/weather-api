@@ -239,3 +239,9 @@ Date: 2026-12-30
 > I'd like to have in logs duration of query to MySQL
 > Also I'd like to have in logs duration of query to weather API (this one call which our application is doing to fetch the weather from 3rd party)
 > This has to be with some sort of correlation id (or what is the solution with spans in OpenTelemetry now is most modern?) to be able to understand how much of total request (User hit API call and receive it back) was used for all those external for our API dependencies (MySQL, website with actual weather)
+
+## Prompt 15: upstream quality and request metrics
+
+Date: 2026-12-30
+
+> Seems to be good implementation of the service itself. I couldn't find in the code though and in metrics anything to be able to observe those important for our application metrics such as: how  good upstream is responding (how often we're getting errors, which type of errors most often, how often we have to retry call to upstream, how often we're making calls to upstream especially if provider will be chosen with paying per request billing model)

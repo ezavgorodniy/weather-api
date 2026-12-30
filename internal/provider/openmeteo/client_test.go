@@ -51,7 +51,7 @@ func newCannedUpstream(t *testing.T, statusCode int, body string) *cannedUpstrea
 }
 
 func (upstream *cannedUpstream) client() *Client {
-	return NewClient(upstream.server.Client(), upstream.server.URL, upstream.server.URL)
+	return NewClient(upstream.server.Client(), upstream.server.URL, upstream.server.URL, nil)
 }
 
 func TestGeocodeReturnsBestMatch(t *testing.T) {
@@ -201,7 +201,7 @@ func TestStatusBelow200IsUpstreamUnavailable(t *testing.T) {
 			Body:       http.NoBody,
 		}, nil
 	})
-	client := NewClient(&http.Client{Transport: informationalTransport}, "http://x", "http://x")
+	client := NewClient(&http.Client{Transport: informationalTransport}, "http://x", "http://x", nil)
 
 	_, err := client.Geocode(context.Background(), "London")
 	if !errors.Is(err, weather.ErrUpstreamUnavailable) {
@@ -215,7 +215,7 @@ func TestClientTimeoutIsUpstreamTimeout(t *testing.T) {
 
 	httpClient := upstream.server.Client()
 	httpClient.Timeout = 20 * time.Millisecond
-	client := NewClient(httpClient, upstream.server.URL, upstream.server.URL)
+	client := NewClient(httpClient, upstream.server.URL, upstream.server.URL, nil)
 
 	_, err := client.Geocode(context.Background(), "London")
 	if !errors.Is(err, weather.ErrUpstreamTimeout) {
@@ -239,7 +239,7 @@ func TestConnectionFailureIsUpstreamUnavailable(t *testing.T) {
 	unreachableURL := upstream.server.URL
 	upstream.server.Close()
 
-	client := NewClient(&http.Client{}, unreachableURL, unreachableURL)
+	client := NewClient(&http.Client{}, unreachableURL, unreachableURL, nil)
 	_, err := client.Geocode(context.Background(), "London")
 	if !errors.Is(err, weather.ErrUpstreamUnavailable) {
 		t.Errorf("Geocode() error = %v, want ErrUpstreamUnavailable", err)
@@ -250,7 +250,7 @@ func TestConnectionFailureIsUpstreamUnavailable(t *testing.T) {
 }
 
 func TestInvalidEndpointURLIsUpstreamUnavailable(t *testing.T) {
-	client := NewClient(&http.Client{}, "://not-a-url", "://not-a-url")
+	client := NewClient(&http.Client{}, "://not-a-url", "://not-a-url", nil)
 
 	_, err := client.Geocode(context.Background(), "London")
 	if !errors.Is(err, weather.ErrUpstreamUnavailable) || !strings.Contains(err.Error(), "build") {
@@ -335,7 +335,7 @@ func TestGeocodeAcceptsBoundaryCoordinates(t *testing.T) {
 func TestConfiguredQueryParametersAreKept(t *testing.T) {
 	upstream := newCannedUpstream(t, http.StatusOK, londonGeocodingBody)
 	client := NewClient(upstream.server.Client(), upstream.server.URL+"/v1/search?apikey=secret",
-		upstream.server.URL)
+		upstream.server.URL, nil)
 
 	if _, err := client.Geocode(context.Background(), "London"); err != nil {
 		t.Fatalf("Geocode() error = %v", err)
@@ -356,4 +356,127 @@ func TestUnbuildableRequestIsUpstreamUnavailable(t *testing.T) {
 	if !errors.Is(err, weather.ErrUpstreamUnavailable) || !strings.Contains(err.Error(), "build") {
 		t.Errorf("Geocode() error = %v, want a build-request ErrUpstreamUnavailable", err)
 	}
+}
+
+// recordedCall is one call reported to a CallRecorder.
+type recordedCall struct {
+	endpoint string
+	outcome  string
+}
+
+// callLog collects the calls a client reports.
+type callLog struct {
+	calls []recordedCall
+}
+
+func (log *callLog) record(_ context.Context, endpoint, outcome string, duration time.Duration) {
+	if duration < 0 {
+		panic("negative call duration")
+	}
+	log.calls = append(log.calls, recordedCall{endpoint: endpoint, outcome: outcome})
+}
+
+func TestEveryCallReportsItsOutcome(t *testing.T) {
+	implausibleBody := `{"results":[{"name":"X","latitude":91,"longitude":0}]}`
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+
+	testCases := []struct {
+		name         string
+		statusCode   int
+		body         string
+		ctx          context.Context
+		call         func(ctx context.Context, client *Client) error
+		wantEndpoint string
+		wantOutcome  string
+	}{
+		{"geocoding success", http.StatusOK, londonGeocodingBody, nil, geocode,
+			EndpointGeocoding, OutcomeSuccess},
+		{"forecast success", http.StatusOK, londonForecastBody, nil, forecast,
+			EndpointForecast, OutcomeSuccess},
+		{"no such place", http.StatusOK, noResultsGeocodingBody, nil, geocode,
+			EndpointGeocoding, OutcomeNotFound},
+		{"rate limited", http.StatusTooManyRequests, `{}`, nil, forecast,
+			EndpointForecast, OutcomeRateLimited},
+		{"server error", http.StatusServiceUnavailable, `{}`, nil, geocode,
+			EndpointGeocoding, OutcomeServerError},
+		{"client error", http.StatusBadRequest, `{"error":true}`, nil, forecast,
+			EndpointForecast, OutcomeClientError},
+		{"redirect", http.StatusFound, ``, nil, geocode,
+			EndpointGeocoding, OutcomeInvalidResponse},
+		{"undecodable body", http.StatusOK, `not json`, nil, forecast,
+			EndpointForecast, OutcomeInvalidResponse},
+		{"no current block", http.StatusOK, `{}`, nil, forecast,
+			EndpointForecast, OutcomeInvalidResponse},
+		{"implausible place", http.StatusOK, implausibleBody, nil, geocode,
+			EndpointGeocoding, OutcomeInvalidResponse},
+		{"expired context", http.StatusOK, londonGeocodingBody, expired, geocode,
+			EndpointGeocoding, OutcomeTimeout},
+		{"cancelled by the caller", http.StatusOK, londonGeocodingBody, canceled, geocode,
+			EndpointGeocoding, OutcomeCanceled},
+		{"geocoding probe", http.StatusOK, londonGeocodingBody, nil,
+			func(ctx context.Context, client *Client) error { return client.CheckGeocoding(ctx) },
+			EndpointGeocoding, OutcomeSuccess},
+		{"forecast probe", http.StatusServiceUnavailable, `{}`, nil,
+			func(ctx context.Context, client *Client) error { return client.CheckForecast(ctx) },
+			EndpointForecast, OutcomeServerError},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			upstream := newCannedUpstream(t, testCase.statusCode, testCase.body)
+			log := &callLog{}
+			client := NewClient(upstream.server.Client(), upstream.server.URL,
+				upstream.server.URL, log.record)
+			ctx := testCase.ctx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			_ = testCase.call(ctx, client)
+
+			want := []recordedCall{{endpoint: testCase.wantEndpoint, outcome: testCase.wantOutcome}}
+			if len(log.calls) != 1 || log.calls[0] != want[0] {
+				t.Errorf("recorded %v, want %v", log.calls, want)
+			}
+		})
+	}
+}
+
+func TestCallOutcomesForFailuresBeforeAResponse(t *testing.T) {
+	unreachable := (&url.URL{Scheme: "http", Host: "127.0.0.1:1"}).String()
+	testCases := map[string]struct {
+		client      *Client
+		wantOutcome string
+	}{
+		"connection refused": {
+			NewClient(&http.Client{}, unreachable, unreachable, nil), OutcomeTransportError,
+		},
+		"unbuildable request": {
+			NewClient(&http.Client{}, "://not-a-url", "://not-a-url", nil), OutcomeError,
+		},
+	}
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			log := &callLog{}
+			testCase.client.recordCall = log.record
+			_, _ = testCase.client.Geocode(context.Background(), "London")
+			if len(log.calls) != 1 || log.calls[0].outcome != testCase.wantOutcome {
+				t.Errorf("recorded %v, want one %s call", log.calls, testCase.wantOutcome)
+			}
+		})
+	}
+	if outcome := outcomeOf(errors.New("unmarked")); outcome != OutcomeError {
+		t.Errorf("outcomeOf(unmarked) = %q, want %q", outcome, OutcomeError)
+	}
+}
+
+func geocode(ctx context.Context, client *Client) error {
+	_, err := client.Geocode(ctx, "London")
+	return err
+}
+
+func forecast(ctx context.Context, client *Client) error {
+	_, err := client.CurrentConditions(ctx, 51.5, -0.12)
+	return err
 }

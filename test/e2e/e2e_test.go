@@ -195,6 +195,9 @@ func TestMetricsExposeLookupsAndHTTPTelemetry(t *testing.T) {
 		`http_server_request_duration_seconds_bucket`,
 		`http_route="/weather/{location}"`,
 		`http_client_request_duration_seconds_bucket`,
+		`upstream_calls_total{endpoint="geocoding",outcome="success",purpose="lookup"}`,
+		`upstream_call_duration_seconds_bucket`,
+		`upstream_requests_total{purpose="lookup",result="success"`,
 		`go_goroutines`,
 	} {
 		if !strings.Contains(string(body), wantMetric) {
@@ -295,6 +298,11 @@ func TestTransientUpstreamFailureIsRetried(t *testing.T) {
 	_, metrics := send(t, http.MethodGet, "/metrics")
 	if !strings.Contains(string(metrics), `upstream_retries_total{reason="status_503"`) {
 		t.Error("/metrics does not count the retry")
+	}
+	// The failed try is a request sent, and billable, even though the call succeeded.
+	failedRequest := `upstream_requests_total{purpose="lookup",result="server_error"`
+	if !strings.Contains(string(metrics), failedRequest) {
+		t.Error("/metrics does not count the failed request")
 	}
 }
 

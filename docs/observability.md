@@ -24,12 +24,36 @@ The service exposes these metrics:
 | `db_sql_connection_*` | gauges and counters | `db_system_name` | MySQL connection pool, from otelsql: `open`, `max_open`, `wait`, `wait_duration`, and connections closed by each pool limit |
 | `db_client_operation_duration_seconds` | histogram | `db_system_name`, `db_operation_name` | Time per MySQL query, from otelsql |
 | `upstream_retries_total` | counter | `server_address`, `reason` | Upstream tries repeated after a transient failure |
+| `upstream_calls_total` | counter | `endpoint` (`geocoding`, `forecast`), `purpose`, `outcome` | Calls to Open-Meteo the service made, each counted once after its retries |
+| `upstream_call_duration_seconds` | histogram | `endpoint`, `purpose`, `outcome` | Time per call, including retries and backoff |
+| `upstream_requests_total` | counter | `server_address`, `purpose`, `result` | HTTP requests sent to Open-Meteo, one per try: what a provider charging per request bills |
 | `go_*`, `process_*` | various | | Go runtime and process statistics |
 | `target_info` | gauge | `service_name` | Resource attributes |
 
 `reason` is `transport_error`, `attempt_timeout`, or `status_500`, `status_502`, `status_503`,
-or `status_504`. `outcome` is one of `success`, `invalid_location`, `location_not_found`, `upstream_timeout`,
-`upstream_unavailable`, or `error`.
+or `status_504`. On `weather_lookups_total`, `outcome` is one of `success`, `invalid_location`,
+`location_not_found`, `upstream_timeout`, `upstream_unavailable`, or `error`.
+
+On the upstream metrics, `purpose` is `lookup` or `health_probe`: probes are counted apart,
+because they send requests at a steady rate whatever the traffic. `outcome` on
+`upstream_calls_total` says how the call ended:
+
+| `outcome` | Meaning |
+|---|---|
+| `success` | A usable answer |
+| `not_found` | Geocoding found no such place; a valid answer, not an upstream fault |
+| `rate_limited` | Status 429; not retried |
+| `server_error` | Status 5xx, after every retry failed |
+| `client_error` | Status 4xx other than 429: the service sent a request the API rejects |
+| `invalid_response` | An unexpected status, a body that does not decode, or values that fail validation |
+| `timeout` | Ran out of time, retries included |
+| `transport_error` | No response: refused connection, DNS, TLS, or reset |
+| `canceled` | Abandoned by the caller, which says nothing about the upstream |
+| `error` | Anything else, such as a request that could not be built |
+
+`result` on `upstream_requests_total` uses the same names for one try: `success`,
+`rate_limited`, `server_error`, `client_error`, `unexpected_status`, `timeout`,
+`transport_error`, or `canceled`.
 
 Useful queries:
 
@@ -48,7 +72,30 @@ sum by (result) (rate(weather_lookup_log_entries_total{result=~"failed|dropped"}
 # p95 latency per upstream host
 histogram_quantile(0.95,
   sum by (le, server_address) (rate(http_client_request_duration_seconds_bucket[5m])))
+
+# Upstream error ratio per endpoint: calls that failed for the upstream's reasons
+sum by (endpoint) (rate(upstream_calls_total{purpose="lookup",
+    outcome!~"success|not_found|canceled"}[5m]))
+  / sum by (endpoint) (rate(upstream_calls_total{purpose="lookup"}[5m]))
+
+# Which upstream failures are most common over the last day
+topk(5, sum by (endpoint, outcome) (increase(upstream_calls_total{
+    outcome!~"success|not_found"}[1d])))
+
+# Share of calls that needed at least one retry, and requests sent per call
+sum(rate(upstream_retries_total[5m])) / sum(rate(upstream_calls_total{purpose="lookup"}[5m]))
+sum(rate(upstream_requests_total{purpose="lookup"}[5m]))
+  / sum(rate(upstream_calls_total{purpose="lookup"}[5m]))
+
+# Requests sent per day, lookups and probes: the billable volume
+sum by (purpose) (increase(upstream_requests_total[1d]))
 ```
+
+The retry ratio counts retries, not calls retried, so a call retried twice counts twice; at
+the default of three tries it stays close to the share of calls retried. Requests per call is
+the cost of retries: 1.0 means none were needed. With the default 60-second probe interval,
+health probes send about 2,900 requests a day whatever the traffic, and the cache keeps lookup
+requests well below one per lookup.
 
 ## Traces
 

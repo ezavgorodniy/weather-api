@@ -106,10 +106,11 @@ func testDependencies(exporter sdktrace.SpanExporter) runDependencies {
 		newSpanExporter: func(context.Context, string) (sdktrace.SpanExporter, error) {
 			return exporter, nil
 		},
-		newInstruments:   observability.NewInstruments,
-		newCacheStore:    cache.NewMemoryStore,
-		openLookupLog:    lookuplog.Open,
-		migrateLookupLog: lookuplog.Migrate,
+		newInstruments:     observability.NewInstruments,
+		newUpstreamMetrics: observability.NewUpstreamMetrics,
+		newCacheStore:      cache.NewMemoryStore,
+		openLookupLog:      lookuplog.Open,
+		migrateLookupLog:   lookuplog.Migrate,
 	}
 }
 
@@ -296,6 +297,14 @@ func TestRunServesEveryEndpoint(t *testing.T) {
 		`weather_cache_lookups_total{cache="geocoding",result="hit"} 1`,
 		`weather_cache_lookups_total{cache="geocoding",result="miss"} 1`,
 		`weather_cache_lookups_total{cache="forecast",result="hit"} 1`,
+		// One call and one request per endpoint for lookups; the cache answered the rest.
+		`upstream_calls_total{endpoint="geocoding",outcome="success",purpose="lookup"} 1`,
+		`upstream_calls_total{endpoint="forecast",outcome="success",purpose="lookup"} 1`,
+		`upstream_requests_total{purpose="lookup",result="success",server_address="127.0.0.1"} 2`,
+		// Probes are counted apart, because they cost requests too.
+		`upstream_calls_total{endpoint="forecast",outcome="success",purpose="health_probe"}`,
+		`upstream_requests_total{purpose="health_probe",result="success",`,
+		`upstream_call_duration_seconds_count{endpoint="geocoding",outcome="success",`,
 	} {
 		if !strings.Contains(metrics, wantMetric) {
 			t.Errorf("/metrics does not contain %q", wantMetric)
@@ -465,6 +474,13 @@ func TestRunReportsStartupFailures(t *testing.T) {
 		return nil, errors.New("bad instruments")
 	}
 
+	upstreamMetricsFailure := testDependencies(nil)
+	upstreamMetricsFailure.newUpstreamMetrics = func(
+		metric.Meter,
+	) (*observability.UpstreamMetrics, error) {
+		return nil, errors.New("bad upstream metrics")
+	}
+
 	cacheFailure := testDependencies(nil)
 	cacheFailure.newCacheStore = func(int) (store.StoreInterface, func(), error) {
 		return nil, nil, errors.New("bad cache store")
@@ -502,6 +518,12 @@ func TestRunReportsStartupFailures(t *testing.T) {
 			environment:      map[string]string{},
 			dependencies:     cacheFailure,
 			wantErrorContain: "bad cache store",
+		},
+		{
+			name:             "upstream metrics",
+			environment:      map[string]string{},
+			dependencies:     upstreamMetricsFailure,
+			wantErrorContain: "bad upstream metrics",
 		},
 		{
 			name:             "lookup instruments",
@@ -979,4 +1001,45 @@ func assertLogRecord(t *testing.T, logOutput, message string, want map[string]an
 		return
 	}
 	t.Errorf("no log record %q in:\n%s", message, logOutput)
+}
+
+func TestRunCountsARetriedCallOnceAndEachRequestItSent(t *testing.T) {
+	var forecastRequests atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(
+		func(responseWriter http.ResponseWriter, request *http.Request) {
+			switch {
+			case request.URL.Path == "/search":
+				_, _ = responseWriter.Write([]byte(`{"results":[{"name":"London",` +
+					`"country":"United Kingdom","latitude":51.5,"longitude":-0.12}]}`))
+			// The lookup's first forecast request fails; its retry succeeds.
+			case request.URL.Query().Get("latitude") == "51.5" && forecastRequests.Add(1) == 1:
+				responseWriter.WriteHeader(http.StatusServiceUnavailable)
+			default:
+				_, _ = responseWriter.Write([]byte(`{"current":{"time":1798583400,` +
+					`"temperature_2m":11.0,"weather_code":3}}`))
+			}
+		}))
+	t.Cleanup(upstream.Close)
+	service := startService(t, map[string]string{
+		config.EnvGeocodingURL:           upstream.URL + "/search",
+		config.EnvForecastURL:            upstream.URL + "/forecast",
+		config.EnvUpstreamRetryBaseDelay: "1ms",
+	}, testDependencies(nil))
+
+	if statusCode, _ := get(t, service.baseURL+"/weather/London"); statusCode != http.StatusOK {
+		t.Fatalf("GET /weather/London = %d, want 200 after the retry", statusCode)
+	}
+	_, metrics := get(t, service.baseURL+"/metrics")
+	for _, want := range []string{
+		`upstream_calls_total{endpoint="forecast",outcome="success",purpose="lookup"} 1`,
+		`upstream_requests_total{purpose="lookup",result="server_error",server_address="127.0.0.1"} 1`,
+		`upstream_retries_total{reason="status_503",server_address="127.0.0.1"} 1`,
+	} {
+		if !strings.Contains(metrics, want) {
+			t.Errorf("/metrics does not contain %q", want)
+		}
+	}
+	if err := service.stop(t); err != nil {
+		t.Errorf("run() error = %v", err)
+	}
 }
