@@ -1,0 +1,13 @@
+# Only what the build needs goes into the build context.
+.git
+.github
+.claude
+.idea
+.vscode
+bin
+dist
+docs
+*.md
+coverage.out*
+Dockerfile
+.dockerignore

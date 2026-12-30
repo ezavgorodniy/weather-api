@@ -34,6 +34,16 @@ make e2e                               # end-to-end suite against a stub Open-Me
 make e2e-live                          # end-to-end suite against the real Open-Meteo
 ```
 
+To run it in a container instead, with Docker:
+
+```shell
+make docker-run                        # builds weather-api:local and serves on :8080
+make e2e-docker                        # end-to-end suite against the container image
+```
+
+The image is a static binary on distroless, about 21 MB, running as a non-root user. Its
+`HEALTHCHECK` runs `weather-api healthcheck`, which probes `/livez`.
+
 Settings are environment variables:
 
 | Variable | Default | Meaning |

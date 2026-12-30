@@ -1,12 +1,19 @@
 BINARY := bin/weather-api
+IMAGE  := weather-api:local
 
-.PHONY: build run generate generate-check fmt fmt-check vet lint test cover e2e e2e-live check clean
+.PHONY: build run docker-build docker-run e2e-docker generate generate-check fmt fmt-check vet lint test cover e2e e2e-live check clean
 
 build: ## Build the service binary into bin/
 	go build -trimpath -o $(BINARY) ./cmd/weather-api
 
 run: ## Run the service locally on :8080
 	go run ./cmd/weather-api
+
+docker-build: ## Build the container image
+	docker build -t $(IMAGE) .
+
+docker-run: docker-build ## Run the container image on :8080
+	docker run --rm -p 8080:8080 $(IMAGE)
 
 generate: ## Regenerate the HTTP server from api/openapi.yaml
 	go generate ./...
@@ -39,6 +46,9 @@ e2e: ## Run the end-to-end suite against the stub upstream
 
 e2e-live: ## Run the end-to-end suite against the real Open-Meteo
 	E2E_LIVE=1 ./scripts/e2e.sh
+
+e2e-docker: docker-build ## Run the end-to-end suite against the container image
+	E2E_TARGET=docker E2E_IMAGE=$(IMAGE) ./scripts/e2e.sh
 
 check: generate-check fmt-check vet lint cover build ## Everything CI runs before e2e
 

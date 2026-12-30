@@ -65,3 +65,5 @@ Without the plugin, follow [Effective Go](https://go.dev/doc/effective_go) and
 - `make run`: run locally on `:8080`.
 - `make cover`: coverage gate only (`scripts/coverage.sh`).
 - `make e2e` / `make e2e-live`: end-to-end suite against the stub or the real Open-Meteo.
+- `make docker-build` / `make docker-run` / `make e2e-docker`: build, run, and end-to-end test
+  the container image.
