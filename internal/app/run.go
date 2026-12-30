@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/ezavgorodniy/weather-api/internal/config"
 	"github.com/ezavgorodniy/weather-api/internal/health"
@@ -180,7 +181,9 @@ func listen(
 }
 
 // serveAll serves every listener until ctx is cancelled or one of them fails, then shuts all
-// of them down, so the process never keeps running with only part of its listeners.
+// of them down, so the process never keeps running with only part of its listeners. A server
+// returns nil only after a clean shutdown, so errgroup cancels the others on the first failure
+// and reports that failure.
 func serveAll(
 	ctx context.Context,
 	serviceConfig config.Config,
@@ -188,24 +191,14 @@ func serveAll(
 	readiness *httpapi.Readiness,
 	logger *slog.Logger,
 ) error {
-	serveContext, stopServing := context.WithCancel(ctx)
-	defer stopServing()
-
-	serveResults := make(chan error, len(listeners))
+	serveGroup, serveContext := errgroup.WithContext(ctx)
 	for _, bound := range listeners {
 		server := NewServer(serviceConfig, bound.handler, readiness, logger)
-		go func() {
-			err := server.Serve(serveContext, bound.listener)
-			stopServing()
-			serveResults <- err
-		}()
+		serveGroup.Go(func() error {
+			return server.Serve(serveContext, bound.listener)
+		})
 	}
-
-	var serveErrors []error
-	for range listeners {
-		serveErrors = append(serveErrors, <-serveResults)
-	}
-	return errors.Join(serveErrors...)
+	return serveGroup.Wait()
 }
 
 // newTelemetry builds the metric and trace pipelines, exporting spans only when an OTLP

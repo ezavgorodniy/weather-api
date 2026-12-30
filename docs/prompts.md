@@ -138,3 +138,21 @@ Clarifications:
 |---|---|
 | Which replacements from `docs/reuse-audit.md` should be made now? | Vendor swagger-ui-dist only. failsafe-go for retries, caarlos0/env for configuration, and errgroup for listeners were not selected. |
 | Replace the health checker with alexliesenfeld/health? | Keep ours and add an ADR about it. |
+
+## Prompt 6: adopt the deferred libraries
+
+Date: 2026-12-30
+
+The prompt quoted a table drawn with box characters, kept here as sent:
+
+```text
+> ├────────────────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────┼──────────────────────────────┤
+│ Retries            │ failsafe-go does everything ours does, plus a circuit breaker                                          │ You deferred it              │
+├────────────────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────┼──────────────────────────────┤
+│ Config loading     │ caarlos0/env would replace about two thirds of the code                                                │ You deferred it              │
+├────────────────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────┼──────────────────────────────┤
+│ Running two        │ The Go team's errgroup                                                                                 │ You deferred it              │
+│ listeners          │                                                                                                        │                              │
+├────────────────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────┼───────────────────────────
+Let's use someone's else implementation
+```
