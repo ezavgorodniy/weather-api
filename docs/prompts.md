@@ -156,3 +156,17 @@ The prompt quoted a table drawn with box characters, kept here as sent:
 ├────────────────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────┼───────────────────────────
 Let's use someone's else implementation
 ```
+
+## Prompt 7: caching
+
+Date: 2026-12-30
+
+> Yeah, it's pushed already by me.
+> Let's go with caching implementation.
+> For caching find 3rd party library, I'm pretty sure it's exist. The one which can easily be switched from in-memory cache to some external cache (like Redis or something else). Before making choice - let me know what's options currently exists and why it's better to use some library rather than implement the simple cache ourselves
+
+Clarifications:
+
+| Question | Answer |
+|---|---|
+| Which caching library should the service use? | eko/gocache (Recommended): switching to Redis means changing one store constructor and using its maintained Redis or Valkey module; stampede protection through its loadable cache; ristretto as the bounded in-memory store; a small "not found" marker for negative caching. |

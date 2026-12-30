@@ -47,6 +47,10 @@ func defaultConfig() Config {
 		HealthCheckInterval:    60 * time.Second,
 		HealthCheckTimeout:     5 * time.Second,
 		HealthCheckThreshold:   2,
+		CacheMaxEntries:        10000,
+		CacheGeocodingTTL:      24 * time.Hour,
+		CacheNotFoundTTL:       time.Hour,
+		CacheForecastTTL:       10 * time.Minute,
 	}
 }
 
@@ -83,6 +87,10 @@ func TestLoadReadsEveryOverride(t *testing.T) {
 		EnvHealthCheckInterval:    "30s",
 		EnvHealthCheckTimeout:     "3s",
 		EnvHealthCheckThreshold:   "4",
+		EnvCacheMaxEntries:        "500",
+		EnvCacheGeocodingTTL:      "1h",
+		EnvCacheNotFoundTTL:       "5m",
+		EnvCacheForecastTTL:       "2m",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v, want nil", err)
@@ -107,6 +115,10 @@ func TestLoadReadsEveryOverride(t *testing.T) {
 		HealthCheckInterval:    30 * time.Second,
 		HealthCheckTimeout:     3 * time.Second,
 		HealthCheckThreshold:   4,
+		CacheMaxEntries:        500,
+		CacheGeocodingTTL:      time.Hour,
+		CacheNotFoundTTL:       5 * time.Minute,
+		CacheForecastTTL:       2 * time.Minute,
 	}
 	if loadedConfig != want {
 		t.Errorf("Load() = %+v, want %+v", loadedConfig, want)
@@ -224,8 +236,14 @@ func TestLoadRequiresBudgetsToNest(t *testing.T) {
 }
 
 func TestLoadRejectsInvalidIntegers(t *testing.T) {
-	for _, key := range []string{EnvUpstreamMaxAttempts, EnvHealthCheckThreshold} {
-		for _, rawValue := range []string{"three", "0", "11"} {
+	// Each setting with a value just above its own maximum.
+	aboveMaximum := map[string]string{
+		EnvUpstreamMaxAttempts:  "11",
+		EnvHealthCheckThreshold: "11",
+		EnvCacheMaxEntries:      "1000001",
+	}
+	for key, tooLarge := range aboveMaximum {
+		for _, rawValue := range []string{"three", "0", tooLarge} {
 			_, err := Load(fakeEnvironment(map[string]string{key: rawValue}))
 			if err == nil || !strings.Contains(err.Error(), key) {
 				t.Errorf("Load(%s=%q) error = %v, want an error naming %s", key, rawValue, err, key)
@@ -285,7 +303,8 @@ func TestEnvironmentConstantsMatchTags(t *testing.T) {
 		EnvForecastURL, EnvUpstreamTimeout, EnvOTLPTracesEndpoint, EnvLogLevel,
 		EnvUpstreamAttemptTimeout, EnvUpstreamMaxAttempts, EnvUpstreamRetryBaseDelay,
 		EnvUpstreamRetryMaxDelay, EnvHealthCheckInterval, EnvHealthCheckTimeout,
-		EnvHealthCheckThreshold,
+		EnvHealthCheckThreshold, EnvCacheMaxEntries, EnvCacheGeocodingTTL, EnvCacheNotFoundTTL,
+		EnvCacheForecastTTL,
 	}
 	tags := make(map[string]bool)
 	for field := range reflect.TypeFor[Config]().Fields() {

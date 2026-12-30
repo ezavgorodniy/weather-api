@@ -171,3 +171,15 @@ func TestDescribeWeatherCode(t *testing.T) {
 		}
 	}
 }
+
+func TestLookupNormalizesToNFC(t *testing.T) {
+	geocoder := &fakeGeocoder{}
+	decomposed := "Zu\u0308rich" // "u" followed by a combining diaeresis
+	if _, err := NewService(geocoder, &fakeConditionsFetcher{}).
+		Lookup(context.Background(), decomposed); err != nil {
+		t.Fatalf("Lookup() error = %v", err)
+	}
+	if geocoder.receivedName != "Z\u00fcrich" {
+		t.Errorf("geocoder received %q, want the precomposed %q", geocoder.receivedName, "Zürich")
+	}
+}

@@ -43,6 +43,7 @@ type Instruments struct {
 	lookupCounter  metric.Int64Counter
 	lookupDuration metric.Float64Histogram
 	retryCounter   metric.Int64Counter
+	cacheLookups   metric.Int64Counter
 }
 
 // HealthReporter reports the latest dependency health. health.Checker satisfies it.
@@ -56,6 +57,7 @@ type HealthReporter interface {
 //	weather.lookup.duration  histogram in seconds, by outcome
 //	upstream.retries         counter, by server.address and reason
 //	dependency.up            gauge, 1 when a dependency is up, by dependency
+//	weather.cache.lookups    counter, by cache and result (hit or miss)
 func NewInstruments(
 	meter metric.Meter, tracer trace.Tracer, logger *slog.Logger, healthReporter HealthReporter,
 ) (*Instruments, error) {
@@ -83,7 +85,10 @@ func NewInstruments(
 			}
 			return nil
 		}))
-	if err := errors.Join(counterErr, histogramErr, retryErr, gaugeErr); err != nil {
+	cacheLookups, cacheErr := meter.Int64Counter("weather.cache.lookups",
+		metric.WithDescription("Cache lookups by cache and result; a miss calls the provider."),
+		metric.WithUnit("{lookup}"))
+	if err := errors.Join(counterErr, histogramErr, retryErr, gaugeErr, cacheErr); err != nil {
 		return nil, fmt.Errorf("create domain instruments: %w", err)
 	}
 
@@ -93,6 +98,7 @@ func NewInstruments(
 		lookupCounter:  lookupCounter,
 		lookupDuration: lookupDuration,
 		retryCounter:   retryCounter,
+		cacheLookups:   cacheLookups,
 	}, nil
 }
 
@@ -108,6 +114,22 @@ func (instruments *Instruments) RecordRetry(
 		slog.String("path", request.URL.Path),
 		slog.Int("next_attempt", nextAttempt),
 		slog.String("reason", reason))
+}
+
+// Cache lookup results.
+const (
+	cacheResultHit  = "hit"
+	cacheResultMiss = "miss"
+)
+
+// RecordCacheLookup counts one cache lookup. Its signature matches cache.LookupRecorder.
+func (instruments *Instruments) RecordCacheLookup(ctx context.Context, cacheName string, hit bool) {
+	result := cacheResultMiss
+	if hit {
+		result = cacheResultHit
+	}
+	instruments.cacheLookups.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("cache", cacheName), attribute.String("result", result)))
 }
 
 // InstrumentedWeatherLooker decorates a WeatherLooker with a span, outcome metrics, and

@@ -17,11 +17,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eko/gocache/lib/v4/store"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/ezavgorodniy/weather-api/internal/cache"
 	"github.com/ezavgorodniy/weather-api/internal/config"
 	"github.com/ezavgorodniy/weather-api/internal/httpapi"
 	"github.com/ezavgorodniy/weather-api/internal/observability"
@@ -99,6 +101,7 @@ func testDependencies(exporter sdktrace.SpanExporter) runDependencies {
 			return exporter, nil
 		},
 		newInstruments: observability.NewInstruments,
+		newCacheStore:  cache.NewMemoryStore,
 	}
 }
 
@@ -282,6 +285,9 @@ func TestRunServesEveryEndpoint(t *testing.T) {
 		`http_client_request_duration_seconds_count{`,
 		`go_goroutines`,
 		`dependency_up{dependency="open_meteo_geocoding"} 1`,
+		`weather_cache_lookups_total{cache="geocoding",result="hit"} 1`,
+		`weather_cache_lookups_total{cache="geocoding",result="miss"} 1`,
+		`weather_cache_lookups_total{cache="forecast",result="hit"} 1`,
 	} {
 		if !strings.Contains(metrics, wantMetric) {
 			t.Errorf("/metrics does not contain %q", wantMetric)
@@ -297,11 +303,11 @@ func TestRunServesEveryEndpoint(t *testing.T) {
 			t.Errorf("exported spans %v do not include %q", spanNames, wantSpan)
 		}
 	}
-	// One client span per upstream call (geocoding, then forecast) for each of the two
-	// lookups this test makes.
+	// One client span per upstream call (geocoding, then forecast). The test looks London up
+	// twice, but the second lookup is answered from the cache, so only the first goes upstream.
 	const (
 		upstreamCallsPerLookup = 2
-		lookupsMade            = 2
+		lookupsMade            = 1
 	)
 	clientSpanCount := 0
 	for _, spanName := range spanNames {
@@ -451,6 +457,11 @@ func TestRunReportsStartupFailures(t *testing.T) {
 		return nil, errors.New("bad instruments")
 	}
 
+	cacheFailure := testDependencies(nil)
+	cacheFailure.newCacheStore = func(int) (store.StoreInterface, func(), error) {
+		return nil, nil, errors.New("bad cache store")
+	}
+
 	traceEndpoint := map[string]string{
 		config.EnvOTLPTracesEndpoint: "http://collector.invalid/v1/traces",
 	}
@@ -477,6 +488,12 @@ func TestRunReportsStartupFailures(t *testing.T) {
 			environment:      map[string]string{},
 			dependencies:     registryFailure,
 			wantErrorContain: "registration refused",
+		},
+		{
+			name:             "cache store",
+			environment:      map[string]string{},
+			dependencies:     cacheFailure,
+			wantErrorContain: "bad cache store",
 		},
 		{
 			name:             "lookup instruments",

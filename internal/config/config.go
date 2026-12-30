@@ -46,6 +46,11 @@ const (
 	EnvHealthCheckInterval  = "HEALTH_CHECK_INTERVAL"
 	EnvHealthCheckTimeout   = "HEALTH_CHECK_TIMEOUT"
 	EnvHealthCheckThreshold = "HEALTH_CHECK_FAILURE_THRESHOLD"
+
+	EnvCacheMaxEntries   = "CACHE_MAX_ENTRIES"
+	EnvCacheGeocodingTTL = "CACHE_GEOCODING_TTL"
+	EnvCacheNotFoundTTL  = "CACHE_NOT_FOUND_TTL"
+	EnvCacheForecastTTL  = "CACHE_FORECAST_TTL"
 )
 
 // Limits on configuration values.
@@ -54,6 +59,8 @@ const (
 	maxUpstreamAttempts = 10
 	// maxHealthCheckThreshold caps how long an outage can go unreported.
 	maxHealthCheckThreshold = 10
+	// maxCacheEntries caps the cache, which is held in memory.
+	maxCacheEntries = 1_000_000
 	// upstreamCallsPerLookup is how many upstream calls one lookup makes in sequence
 	// (geocoding, then forecast), so their combined budget must fit in the write timeout.
 	upstreamCallsPerLookup = 2
@@ -119,6 +126,19 @@ type Config struct {
 	OTLPTracesEndpoint string `env:"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"`
 	// LogLevel is the minimum level logged: debug, info, warn, or error.
 	LogLevel slog.Level `env:"LOG_LEVEL" envDefault:"info"`
+	// CacheMaxEntries bounds how many geocoding results and forecasts are cached together.
+	// Least-valuable entries are evicted first, so memory stays bounded however many
+	// distinct locations are asked for.
+	CacheMaxEntries int `env:"CACHE_MAX_ENTRIES" envDefault:"10000"`
+	// CacheGeocodingTTL is how long a resolved place is cached. Coordinates of a place do
+	// not change, so it is long.
+	CacheGeocodingTTL time.Duration `env:"CACHE_GEOCODING_TTL" envDefault:"24h"`
+	// CacheNotFoundTTL is how long "no such place" is cached. It is shorter than
+	// CacheGeocodingTTL, so a place the provider adds becomes findable soon.
+	CacheNotFoundTTL time.Duration `env:"CACHE_NOT_FOUND_TTL" envDefault:"1h"`
+	// CacheForecastTTL is how long current conditions are cached. Open-Meteo updates them
+	// every 15 minutes, so a shorter time to live serves data no more than one update old.
+	CacheForecastTTL time.Duration `env:"CACHE_FORECAST_TTL" envDefault:"10m"`
 }
 
 // Load reads the configuration from environment, applying defaults for unset values, and
@@ -182,6 +202,9 @@ func validate(loadedConfig Config) []error {
 		{environmentKey: EnvUpstreamRetryMaxDelay, value: loadedConfig.UpstreamRetryMaxDelay},
 		{environmentKey: EnvHealthCheckInterval, value: loadedConfig.HealthCheckInterval},
 		{environmentKey: EnvHealthCheckTimeout, value: loadedConfig.HealthCheckTimeout},
+		{environmentKey: EnvCacheGeocodingTTL, value: loadedConfig.CacheGeocodingTTL},
+		{environmentKey: EnvCacheNotFoundTTL, value: loadedConfig.CacheNotFoundTTL},
+		{environmentKey: EnvCacheForecastTTL, value: loadedConfig.CacheForecastTTL},
 	}
 	for _, setting := range positiveDurations {
 		// Every timeout in this service must actually bound something.
@@ -205,6 +228,11 @@ func validate(loadedConfig Config) []error {
 			environmentKey: EnvHealthCheckThreshold,
 			value:          loadedConfig.HealthCheckThreshold,
 			maximum:        maxHealthCheckThreshold,
+		},
+		{
+			environmentKey: EnvCacheMaxEntries,
+			value:          loadedConfig.CacheMaxEntries,
+			maximum:        maxCacheEntries,
 		},
 	}
 	for _, setting := range boundedIntegers {

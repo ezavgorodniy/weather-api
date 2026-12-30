@@ -12,7 +12,8 @@ It serves `GET /weather/{location}`, with liveness at `GET /livez`, Open-Meteo h
 `GET /health`, readiness at `GET /ready`, and Prometheus metrics at `GET /metrics`. It retries
 transient upstream failures, writes JSON logs correlated by trace and request ID, exports
 OpenTelemetry traces when an OTLP endpoint is set, and shuts down gracefully on `SIGINT` and
-`SIGTERM`.
+`SIGTERM`. Geocoding results and forecasts are cached in memory, so a repeated lookup makes no
+upstream calls.
 
 ## Owner
 
@@ -76,6 +77,10 @@ Settings are environment variables:
 | `HEALTH_CHECK_INTERVAL` | `60s` | Time between Open-Meteo health probes |
 | `HEALTH_CHECK_TIMEOUT` | `5s` | Limit for each health probe |
 | `HEALTH_CHECK_FAILURE_THRESHOLD` | `2` | Consecutive probe failures before Open-Meteo counts as down |
+| `CACHE_MAX_ENTRIES` | `10000` | Entries kept in the in-memory cache, for geocoding and forecasts together |
+| `CACHE_GEOCODING_TTL` | `24h` | How long a resolved place is cached |
+| `CACHE_NOT_FOUND_TTL` | `1h` | How long "no such place" is cached |
+| `CACHE_FORECAST_TTL` | `10m` | How long current conditions are cached |
 | `LOG_LEVEL` | `info` | Minimum log level: `debug`, `info`, `warn`, or `error` |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | OTLP/HTTP traces URL; unset disables trace export |
 
@@ -96,6 +101,7 @@ Settings are environment variables:
 - [ADR 0008: vendored Swagger UI](docs/adr/0008-vendored-swagger-ui.md): why Swagger UI now ships inside the binary.
 - [ADR 0009: health checker](docs/adr/0009-keep-health-checker.md): why the health checker stays hand-written.
 - [ADR 0010: retries with failsafe-go](docs/adr/0010-retries-with-failsafe-go.md): how the retry policy is implemented.
+- [ADR 0011: caching with gocache](docs/adr/0011-caching-with-gocache.md): what is cached, for how long, and how to move it to Redis.
 - [ADR 0007: untrusted input](docs/adr/0007-untrusted-input-and-third-parties.md): validation, limits, and what is shared with third parties.
 - [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.
@@ -115,9 +121,8 @@ best in a tool that follows those links and understands front matter:
 
 Planned work, in rough order:
 
-- **Cache responses.** Cache geocoding results, including "not found", and forecasts keyed by
-  rounded coordinates, each with its own time to live. Normalize locations to Unicode NFC
-  before using them as cache keys. This is item 2 of the [assignment](docs/assignment.md).
+- **Shared cache.** Replace the in-memory cache store with gocache's Redis or Valkey store, so
+  replicas share cached answers ([ADR 0011](docs/adr/0011-caching-with-gocache.md)).
 - **Log responses to MySQL or Postgres.** Follow the
   [rules for the database phase](docs/security.md#rules-for-the-database-phase).
 - **Fall back to a second weather provider.** When Open-Meteo fails or times out after its

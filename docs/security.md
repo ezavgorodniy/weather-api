@@ -35,6 +35,7 @@ The code is checked in these ways:
 | Header injection | Go rejects CR and LF in header values; the only echoed header is the validated request ID | `internal/observability/logging.go` |
 | SSRF | Upstream hosts come only from configuration, which must be `http` or `https` with a host; redirects are not followed | `internal/config`, `internal/app/run.go` |
 | Hostile or broken upstream responses | Bodies capped at 1 MiB; geocoding results checked for length and coordinate range; retries drain at most 64 KiB | `internal/provider/openmeteo`, `internal/retry` |
+| Memory exhaustion through the cache | The cache holds at most `CACHE_MAX_ENTRIES` entries and evicts the least used, however many distinct places are requested | `internal/cache` |
 | Memory exhaustion through telemetry | Headers capped at 16 KiB, span attributes at 256 bytes, logged paths at 256 bytes; metric labels are fixed sets or route patterns | `internal/app/server.go`, `internal/observability` |
 | Slow clients | Read-header, read, write, and idle timeouts on the server | `internal/app/server.go` |
 | Internal details in responses | Fixed error messages; `/health` returns statuses only; stack traces are logged, not returned | `internal/httpapi` |
@@ -50,7 +51,7 @@ These risks are known and not yet fixed:
 
 | Risk | Why it is open | Tracked in |
 |---|---|---|
-| Any client can exhaust the Open-Meteo quota: every distinct location is a new upstream call, and when the vendor starts refusing, health probes fail and every replica becomes unready | Client rate limiting belongs at the edge, in the gateway or ingress, not in the service; caching and treating a vendor `429` as degraded reduce the exposure inside it | [README TODO](../README.md#todo) |
+| A client can still spend the Open-Meteo quota by asking for many distinct places: each new name costs one geocoding call, and when the vendor starts refusing, health probes fail and every replica becomes unready | Caching now answers repeated places and repeated unknown names without upstream calls, and the cache is bounded; client rate limiting belongs at the edge, in the gateway or ingress | [README TODO](../README.md#todo) |
 | By default `/metrics` and the probes share the API's listener, exposing the Go version, upstream hosts, and dependency state | Reviewers expect `/metrics` on the API port. Setting `ADMIN_HTTP_ADDRESS` moves them to a separate listener; do so in production and keep that port private | [README configuration](../README.md#getting-started) |
 
 ## Rules for the database phase

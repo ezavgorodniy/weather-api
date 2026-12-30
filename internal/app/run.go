@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/eko/gocache/lib/v4/store"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/metric"
@@ -17,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/ezavgorodniy/weather-api/internal/cache"
 	"github.com/ezavgorodniy/weather-api/internal/config"
 	"github.com/ezavgorodniy/weather-api/internal/health"
 	"github.com/ezavgorodniy/weather-api/internal/httpapi"
@@ -53,8 +55,12 @@ type instrumentsFactory func(
 	healthReporter observability.HealthReporter,
 ) (*observability.Instruments, error)
 
+// cacheStoreFactory creates the store the caches share, and a function that releases it.
+type cacheStoreFactory func(maxEntries int) (store.StoreInterface, func(), error)
+
 // runDependencies are the collaborators Run creates for production and tests replace.
 type runDependencies struct {
+	newCacheStore   cacheStoreFactory
 	metricsRegistry observability.MetricsRegistry
 	newSpanExporter spanExporterFactory
 	newInstruments  instrumentsFactory
@@ -67,6 +73,7 @@ func Run(ctx context.Context, environment config.Environment, output io.Writer) 
 		metricsRegistry: prometheus.NewRegistry(),
 		newSpanExporter: newOTLPSpanExporter,
 		newInstruments:  observability.NewInstruments,
+		newCacheStore:   cache.NewMemoryStore,
 	})
 }
 
@@ -106,17 +113,20 @@ func run(
 
 	readiness := &httpapi.Readiness{}
 	healthChecker := newHealthChecker(serviceConfig, logger)
-	handler, err := newHandler(handlerParts{
+	handler, closeHandler, err := newHandler(handlerParts{
 		serviceConfig:  serviceConfig,
 		telemetry:      telemetry,
 		readiness:      readiness,
 		healthChecker:  healthChecker,
 		logger:         logger,
 		newInstruments: dependencies.newInstruments,
+		newCacheStore:  dependencies.newCacheStore,
 	})
 	if err != nil {
 		return err
 	}
+	// Runs after the servers have stopped, so no request is using the caches.
+	defer closeHandler()
 
 	listeners, err := listen(ctx, serviceConfig, handler)
 	if err != nil {
@@ -230,16 +240,17 @@ type handlerParts struct {
 	healthChecker  *health.Checker
 	logger         *slog.Logger
 	newInstruments instrumentsFactory
+	newCacheStore  cacheStoreFactory
 }
 
 // newHandler builds the dependency graph behind the HTTP routes and wraps it in middleware.
 // Request order: tracing span, request ID, security headers, access log, panic recovery,
 // route tracking, mux.
-func newHandler(parts handlerParts) (http.Handler, error) {
+func newHandler(parts handlerParts) (http.Handler, func(), error) {
 	instruments, err := parts.newInstruments(parts.telemetry.Meter(), parts.telemetry.Tracer(),
 		parts.logger, parts.healthChecker)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Retry wraps the instrumented transport so every attempt gets its own client span,
@@ -259,7 +270,23 @@ func newHandler(parts handlerParts) (http.Handler, error) {
 		parts.serviceConfig.GeocodingURL,
 		parts.serviceConfig.ForecastURL,
 	)
-	weatherService := weather.NewService(openMeteoClient, openMeteoClient)
+	cacheStore, closeCacheStore, err := parts.newCacheStore(parts.serviceConfig.CacheMaxEntries)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The caches sit between the domain service and the provider, so the lookup span and
+	// metrics cover cached answers too, and upstream calls happen only on a miss.
+	cachingGeocoder := cache.NewCachingGeocoder(openMeteoClient, cacheStore,
+		parts.serviceConfig.CacheGeocodingTTL, parts.serviceConfig.CacheNotFoundTTL,
+		instruments.RecordCacheLookup)
+	cachingFetcher := cache.NewCachingConditionsFetcher(openMeteoClient, cacheStore,
+		parts.serviceConfig.CacheForecastTTL, instruments.RecordCacheLookup)
+	closeCaches := func() {
+		_ = cachingGeocoder.Close()
+		_ = cachingFetcher.Close()
+		closeCacheStore()
+	}
+	weatherService := weather.NewService(cachingGeocoder, cachingFetcher)
 	instrumentedLooker := instruments.InstrumentLooker(weatherService)
 
 	router := httpapi.NewRouter(httpapi.Dependencies{
@@ -274,7 +301,7 @@ func newHandler(parts handlerParts) (http.Handler, error) {
 		httpapi.SecurityHeaders,
 		observability.AccessLog(parts.logger),
 		httpapi.Recover(parts.logger),
-	), nil
+	), closeCaches, nil
 }
 
 // Dependency names in health reports and the dependency_up metric.

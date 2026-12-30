@@ -416,3 +416,16 @@ func TestLogHealthTransition(t *testing.T) {
 		t.Errorf("records = %v, want a WARN with the error, then an INFO recovery", records)
 	}
 }
+
+func TestRecordCacheLookupCountsHitsAndMisses(t *testing.T) {
+	telemetry := newTestTelemetry(t, nil)
+	instruments := newTestInstruments(t, telemetry, &bytes.Buffer{})
+
+	instruments.RecordCacheLookup(context.Background(), "geocoding", true)
+	instruments.RecordCacheLookup(context.Background(), "geocoding", true)
+	instruments.RecordCacheLookup(context.Background(), "forecast", false)
+
+	assertContains(t, scrape(t, telemetry),
+		`weather_cache_lookups_total{cache="geocoding",result="hit"} 2`,
+		`weather_cache_lookups_total{cache="forecast",result="miss"} 1`)
+}

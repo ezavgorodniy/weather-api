@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -294,6 +295,50 @@ func TestDocumentationIsServed(t *testing.T) {
 	statusCode, body := send(t, http.MethodGet, "/swagger")
 	if statusCode != http.StatusOK || !strings.Contains(string(body), "swagger-ui") {
 		t.Errorf("GET /swagger = %d, want the Swagger UI page", statusCode)
+	}
+}
+
+// cacheHits reads weather_cache_lookups_total for cacheName's hits from /metrics.
+func cacheHits(t *testing.T, cacheName string) float64 {
+	t.Helper()
+	_, body := send(t, http.MethodGet, "/metrics")
+	series := `weather_cache_lookups_total{cache="` + cacheName + `",result="hit"} `
+	for _, line := range strings.Split(string(body), "\n") {
+		if value, found := strings.CutPrefix(line, series); found {
+			hits, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatalf("parse %q: %v", line, err)
+			}
+			return hits
+		}
+	}
+	return 0
+}
+
+func TestRepeatedLookupIsServedFromCache(t *testing.T) {
+	send(t, http.MethodGet, "/weather/London")
+	geocodingHitsBefore, forecastHitsBefore := cacheHits(t, "geocoding"), cacheHits(t, "forecast")
+
+	statusCode, body := send(t, http.MethodGet, "/weather/london")
+	if statusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", statusCode, body)
+	}
+	if cacheHits(t, "geocoding") <= geocodingHitsBefore ||
+		cacheHits(t, "forecast") <= forecastHitsBefore {
+		t.Error("a repeated lookup, in different case, was not answered from both caches")
+	}
+}
+
+func TestUnknownPlaceIsCached(t *testing.T) {
+	send(t, http.MethodGet, "/weather/zzqqxxnotaplace")
+	hitsBefore := cacheHits(t, "geocoding")
+
+	statusCode, _ := send(t, http.MethodGet, "/weather/zzqqxxnotaplace")
+	if statusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", statusCode)
+	}
+	if cacheHits(t, "geocoding") <= hitsBefore {
+		t.Error("a repeated unknown place was not answered from the cache")
 	}
 }
 

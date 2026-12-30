@@ -19,6 +19,7 @@ The service exposes these metrics:
 | `http_server_request_duration_seconds` | histogram | `http_route`, `http_request_method`, `http_response_status_code` | Inbound request time |
 | `http_client_request_duration_seconds` | histogram | `server_address`, `http_response_status_code`, `error_type` | Time per Open-Meteo call |
 | `dependency_up` | gauge | `dependency` | 1 when the dependency's latest status is up, else 0 |
+| `weather_cache_lookups_total` | counter | `cache` (`geocoding`, `forecast`), `result` (`hit`, `miss`) | Cache lookups; a miss calls Open-Meteo |
 | `upstream_retries_total` | counter | `server_address`, `reason` | Upstream tries repeated after a transient failure |
 | `go_*`, `process_*` | various | | Go runtime and process statistics |
 | `target_info` | gauge | `service_name` | Resource attributes |
@@ -33,6 +34,10 @@ Useful queries:
 # Lookup error ratio, excluding client mistakes
 sum(rate(weather_lookups_total{outcome=~"upstream_.*|error"}[5m]))
   / sum(rate(weather_lookups_total[5m]))
+
+# Cache hit ratio per cache
+sum by (cache) (rate(weather_cache_lookups_total{result="hit"}[5m]))
+  / sum by (cache) (rate(weather_cache_lookups_total[5m]))
 
 # p95 latency per upstream host
 histogram_quantile(0.95,
