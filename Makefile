@@ -9,15 +9,17 @@ build: ## Build the service binary into bin/
 run: ## Run the service locally on :8080, without the lookup log
 	go run ./cmd/weather-api
 
-# The local MySQL from compose.yaml. Its credentials are for local development only.
-export MYSQL_PORT ?= 13306
+# The local MySQL from compose.yaml. Its credentials are for local development only. The
+# port is passed only to these targets, so the e2e suite keeps its own default and can run
+# beside a development database.
+MYSQL_PORT ?= 13306
 LOCAL_MYSQL_DSN := weather:weather@tcp(127.0.0.1:$(MYSQL_PORT))/weather
 
 run-mysql: mysql-up ## Start the local MySQL, then run the service logging lookups to it
 	MYSQL_DSN='$(LOCAL_MYSQL_DSN)' go run ./cmd/weather-api
 
 mysql-up: ## Start the local MySQL on 127.0.0.1:$(MYSQL_PORT) and wait until it is healthy
-	docker compose up --detach --wait mysql
+	MYSQL_PORT=$(MYSQL_PORT) docker compose up --detach --wait mysql
 
 mysql-down: ## Stop the local MySQL and delete its data
 	docker compose down --volumes
