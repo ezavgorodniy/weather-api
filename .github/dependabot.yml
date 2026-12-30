@@ -1,0 +1,19 @@
+# Keeps the pinned Go modules, base image digests, and action SHAs current, so security fixes
+# arrive as pull requests instead of waiting to be noticed.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-modules:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

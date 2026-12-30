@@ -14,14 +14,17 @@
 #   STUB_PORT           port the stub listens on (default 18081)
 set -euo pipefail
 
-readonly repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Assigned before readonly, so a failing command substitution stops the script under set -e.
+repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly repository_root
 readonly service_address="${SERVICE_ADDRESS:-127.0.0.1:18080}"
 readonly unhealthy_address="${UNHEALTHY_ADDRESS:-127.0.0.1:18082}"
 readonly stub_port="${STUB_PORT:-18081}"
 readonly live_mode="${E2E_LIVE:-0}"
 readonly target="${E2E_TARGET:-binary}"
 readonly image="${E2E_IMAGE:-weather-api:local}"
-readonly work_directory="$(mktemp -d)"
+work_directory="$(mktemp -d)"
+readonly work_directory
 readonly startup_attempts=100
 # Nothing listens on port 1, so connections to it are refused at once.
 readonly unreachable_upstream="http://127.0.0.1:1"

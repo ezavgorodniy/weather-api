@@ -1,13 +1,9 @@
-# Only what the build needs goes into the build context.
-.git
-.github
-.claude
-.idea
-.vscode
-bin
-dist
-docs
-*.md
-coverage.out*
-Dockerfile
-.dockerignore
+# Allowlist: only what the build needs enters the build context, so local files such as .env
+# never reach the build cache.
+*
+!go.mod
+!go.sum
+!api/
+!cmd/
+!internal/
+**/*_test.go
