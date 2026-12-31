@@ -265,3 +265,15 @@ Clarifications:
 |---|---|
 | The merged Dependabot pull request moved MySQL to 26.10 while the tests and docs use 8.4 LTS. Which should the project use? | "Wait a second - 8.4 sounds very very old comparing with 26.10, please describe why 8.4 LTS have been used, that's weird" |
 | Which MySQL version should the project pin: 9.7 LTS, 26.10 Innovation, or 8.4 LTS? | "Move to 9.7 LTS and be clear in ADR why is it better" |
+
+## Prompt 18: why the live suite is skipped
+
+Date: 2026-12-31
+
+> Why CI / End-to-end (real Open-Meteo) (push) Skipped
+
+## Prompt 19: run the live suite on every push to main
+
+Date: 2026-12-31
+
+> Do it on every push to main

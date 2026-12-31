@@ -4,8 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Nightly run against the real Open-Meteo, which pushes and pull requests skip so their
-  # results do not depend on a third party.
+  # Nightly run against the real Open-Meteo, which also runs on every push to main. Pull
+  # requests skip it, so their results do not depend on a third party.
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -130,7 +130,7 @@ jobs:
 
   e2e-live:
     name: End-to-end (real Open-Meteo)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
