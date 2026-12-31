@@ -267,6 +267,28 @@ func TestQueueStoresEntriesAndDrainsOnClose(t *testing.T) {
 	}
 }
 
+// TestQueueStoresEntriesWhileRunning waits for the write before closing. The other tests
+// close at once, so Run may see the stop first and leave every entry to the drain.
+func TestQueueStoresEntriesWhileRunning(t *testing.T) {
+	store := &recordingStore{}
+	log := &resultLog{}
+	queue := newTestQueue(store, 1, log)
+	go queue.Run()
+	defer func() { _ = queue.Close(context.Background()) }()
+
+	queue.Enqueue(context.Background(), Entry{RequestID: "while-running"})
+	deadline := time.Now().Add(testWaitTimeout)
+	for log.count(ResultWritten) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the running queue did not store the entry before Close")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if stored := store.stored(); len(stored) != 1 || stored[0].RequestID != "while-running" {
+		t.Errorf("stored = %v, want the one entry", stored)
+	}
+}
+
 func TestQueueDropsWhenFullInsteadOfBlocking(t *testing.T) {
 	store := &recordingStore{block: make(chan struct{})}
 	log := &resultLog{}

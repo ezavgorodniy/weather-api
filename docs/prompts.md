@@ -277,3 +277,9 @@ Date: 2026-12-31
 Date: 2026-12-31
 
 > Do it on every push to main
+
+## Prompt 20: fix the failing scheduled CI run
+
+Date: 2026-12-31
+
+> Scheduled CI has failed, seems like we forgot to update it, please double check

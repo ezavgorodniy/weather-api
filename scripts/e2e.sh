@@ -30,7 +30,12 @@ readonly target="${E2E_TARGET:-binary}"
 readonly image="${E2E_IMAGE:-weather-api:local}"
 work_directory="$(mktemp -d)"
 readonly work_directory
-readonly startup_attempts=100
+# Each attempt waits 0.1s. Live mode allows 30s rather than 10s: see the live settings below.
+if [[ "${live_mode}" == "1" ]]; then
+  readonly startup_attempts=300
+else
+  readonly startup_attempts=100
+fi
 # Nothing listens on port 1, so connections to it are refused at once.
 readonly unreachable_upstream="http://127.0.0.1:1"
 
@@ -149,6 +154,10 @@ fi
 service_settings=("MYSQL_DSN=weather:weather@tcp(${mysql_address})/weather")
 if [[ "${live_mode}" == "1" ]]; then
   echo "e2e: live mode, using the real Open-Meteo"
+  # One slow first probe leaves a dependency unknown, and so the service not ready, until the
+  # next round. Probing every 5s rather than every minute lets that round come within the
+  # startup wait, so a moment of Open-Meteo latency delays the run instead of failing it.
+  service_settings+=("HEALTH_CHECK_INTERVAL=5s")
 else
   go build -o "${work_directory}/stubupstream" ./test/e2e/stubupstream
   "${work_directory}/stubupstream" -address "${stub_listen_address}" \
