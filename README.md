@@ -128,6 +128,7 @@ Settings are environment variables:
 - [ADR 0013: MySQL 9.7 LTS](docs/adr/0013-mysql-9-7-lts.md): why the current LTS release, not the previous one or an Innovation release.
 - [ADR 0007: untrusted input](docs/adr/0007-untrusted-input-and-third-parties.md): validation, limits, and what is shared with third parties.
 - [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
+- [AI conversations](docs/ai-conversations.md): the whole conversation, with the assistant's replies and the questions it asked.
 - [Project rules](CLAUDE.md): the rules every change follows.
 
 The documentation is Markdown with relative links between notes, and each note starts with
