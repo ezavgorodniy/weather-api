@@ -5,7 +5,8 @@ audience: [reviewers, developers, operators]
 
 # ADR 0012: Log lookup responses to MySQL
 
-Status: accepted
+Status: accepted. The MySQL version is superseded by [ADR 0013](0013-mysql-9-7-lts.md), which
+moves it to 9.7 LTS.
 
 ## Context
 
@@ -17,8 +18,8 @@ client-chosen headers, a bounded asynchronous writer, and least-privilege creden
 
 ## Decision
 
-Log every `GET /weather/{location}` response to a `weather_lookups` table in MySQL 8.4 LTS,
-when `MYSQL_DSN` is set:
+Log every `GET /weather/{location}` response to a `weather_lookups` table in MySQL, 9.7 LTS since
+[ADR 0013](0013-mysql-9-7-lts.md), when `MYSQL_DSN` is set:
 
 | Layer | Choice | Why |
 |---|---|---|

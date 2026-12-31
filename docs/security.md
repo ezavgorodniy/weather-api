@@ -66,7 +66,7 @@ storage, with how each is met:
 |---|---|
 | Use bound parameters only, never SQL built with `fmt.Sprintf` or concatenation. Valid locations contain apostrophes, such as `O'Fallon`, so escaping or character filtering is not a substitute | sqlc generates every query with placeholders. The end-to-end suite stores `O'Fallon; DROP TABLE weather_lookups` and checks the table survives |
 | Store the location asked for, not the raw path, and cap every text value to its column size before the insert | The location path value is stored, made valid UTF-8 and cut to the column length; bodies over 16 KiB or not JSON are replaced by a note (`internal/lookuplog/entry.go`) |
-| Use `utf8mb4`, with strict SQL mode, so a bad value fails instead of being truncated | The table is `utf8mb4`. The service relies on MySQL 8.4's default `STRICT_TRANS_TABLES`, which applies to the InnoDB table, and values are bounded before the insert either way |
+| Use `utf8mb4`, with strict SQL mode, so a bad value fails instead of being truncated | The table is `utf8mb4`. The service relies on MySQL 9.7's default `STRICT_TRANS_TABLES`, which applies to the InnoDB table, and values are bounded before the insert either way |
 | Do not trust `X-Request-ID`, `X-Forwarded-For`, or the user agent; never use the request ID as a key | The key is an auto-increment `id`; the request ID is stored as data, and neither forwarded address nor user agent is stored |
 | Write through a bounded, asynchronous queue | `LOOKUP_LOG_QUEUE_SIZE` entries at most; a full queue drops and counts entries instead of delaying requests |
 | Never put credentials where they reach a log or an error | `MYSQL_DSN` is never logged, and configuration errors about it do not echo it |

@@ -39,7 +39,7 @@ make e2e-live                          # end-to-end suite against the real Open-
 ```
 
 `make run` does not log lookups. To log every lookup response to MySQL, use `make run-mysql`
-instead: it starts MySQL 8.4 from `compose.yaml` on `127.0.0.1:13306`, with the local-only
+instead: it starts MySQL 9.7 LTS from `compose.yaml` on `127.0.0.1:13306`, with the local-only
 user and password `weather`, and runs the service against it. The table is created at
 startup. In a second terminal:
 
@@ -125,6 +125,7 @@ Settings are environment variables:
 - [ADR 0010: retries with failsafe-go](docs/adr/0010-retries-with-failsafe-go.md): how the retry policy is implemented.
 - [ADR 0011: caching with gocache](docs/adr/0011-caching-with-gocache.md): what is cached, for how long, and how to move it to Redis.
 - [ADR 0012: lookup log in MySQL](docs/adr/0012-lookup-log-in-mysql.md): how responses are logged, and why each library was chosen.
+- [ADR 0013: MySQL 9.7 LTS](docs/adr/0013-mysql-9-7-lts.md): why the current LTS release, not the previous one or an Innovation release.
 - [ADR 0007: untrusted input](docs/adr/0007-untrusted-input-and-third-parties.md): validation, limits, and what is shared with third parties.
 - [Prompt log](docs/prompts.md): every prompt given to the AI assistant, in order.
 - [Project rules](CLAUDE.md): the rules every change follows.

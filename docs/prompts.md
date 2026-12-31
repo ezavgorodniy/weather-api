@@ -252,3 +252,16 @@ Date: 2026-12-31
 
 > OK, I've pushed everything to remote, and goind to send this to the requestor
 > Could you please do the final double check that we haven't missed anything and do the final test whether anything has to be added to fulfil the task?
+
+## Prompt 17: AI conversations, and the MySQL version
+
+Date: 2026-12-31
+
+> I merged both PRs, please go ahead with adding conversations into docs/ai-conversations.md
+
+Clarifications:
+
+| Question | Answer |
+|---|---|
+| The merged Dependabot pull request moved MySQL to 26.10 while the tests and docs use 8.4 LTS. Which should the project use? | "Wait a second - 8.4 sounds very very old comparing with 26.10, please describe why 8.4 LTS have been used, that's weird" |
+| Which MySQL version should the project pin: 9.7 LTS, 26.10 Innovation, or 8.4 LTS? | "Move to 9.7 LTS and be clear in ADR why is it better" |

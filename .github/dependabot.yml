@@ -17,6 +17,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # MySQL stays on its LTS series (ADR 0012). Dependabot proposes the highest version
+      # number, which is usually an Innovation release, so only new digests of the mysql:9.7
+      # tag, which are 9.7.x patch releases, are proposed. Move to the next LTS by hand.
+      - dependency-name: mysql
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

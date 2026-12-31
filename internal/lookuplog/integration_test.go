@@ -23,8 +23,8 @@ import (
 )
 
 // mysqlImage must match the mysql image in compose.yaml; TestImageMatchesCompose checks it.
-const mysqlImage = "mysql:8.4@" +
-	"sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea"
+const mysqlImage = "mysql:9.7@" +
+	"sha256:5f4a2cb7e07ec00c119d129fea05b4f6013017ff1967eec9754c33dbb076be96"
 
 // startMySQL starts a MySQL container for the test and returns its parsed DSN.
 func startMySQL(t *testing.T) *mysql.Config {
