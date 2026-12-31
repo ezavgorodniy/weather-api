@@ -245,3 +245,10 @@ Date: 2026-12-30
 Date: 2026-12-30
 
 > Seems to be good implementation of the service itself. I couldn't find in the code though and in metrics anything to be able to observe those important for our application metrics such as: how  good upstream is responding (how often we're getting errors, which type of errors most often, how often we have to retry call to upstream, how often we're making calls to upstream especially if provider will be chosen with paying per request billing model)
+
+## Prompt 16: final check before submission
+
+Date: 2026-12-31
+
+> OK, I've pushed everything to remote, and goind to send this to the requestor
+> Could you please do the final double check that we haven't missed anything and do the final test whether anything has to be added to fulfil the task?

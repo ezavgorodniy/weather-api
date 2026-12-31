@@ -22,7 +22,7 @@ questions.
 
 ## Getting started
 
-You need Go 1.27 or later (`go version`). For `make check` you also need
+You need Go 1.27.5 or later (`go version`), the first 1.27 release without GO-2026-7052. For `make check` you also need
 [golangci-lint](https://golangci-lint.run/) v2 and a running Docker, because the integration
 tests and the end-to-end suite start MySQL containers.
 

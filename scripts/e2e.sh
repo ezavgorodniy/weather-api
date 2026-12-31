@@ -38,14 +38,16 @@ case "${target}" in
   binary)
     readonly stub_listen_address="127.0.0.1:${stub_port}"
     readonly stub_url="http://127.0.0.1:${stub_port}"
-    readonly mysql_host="127.0.0.1"
+    readonly mysql_address="127.0.0.1:${mysql_port}"
     ;;
   docker)
     # Containers reach the host through host.docker.internal, so the stub listens on every
-    # interface rather than only loopback.
+    # interface rather than only loopback. MySQL publishes its port on loopback only, which
+    # Docker on Linux does not forward to containers, so the service joins MySQL's compose
+    # network and reaches it by service name.
     readonly stub_listen_address="0.0.0.0:${stub_port}"
     readonly stub_url="http://host.docker.internal:${stub_port}"
-    readonly mysql_host="host.docker.internal"
+    readonly mysql_address="mysql:3306"
     ;;
   *)
     echo "E2E_TARGET must be binary or docker, got ${target}" >&2
@@ -64,14 +66,15 @@ cleanup() {
     docker compose --project-name "${compose_project}" logs mysql \
       >"${work_directory}/mysql.log" 2>&1 || true
   fi
-  MYSQL_PORT="${mysql_port}" docker compose --project-name "${compose_project}" \
-    down --volumes >/dev/null 2>&1 || true
   for container_name in ${container_names[@]+"${container_names[@]}"}; do
     if [[ ${exit_code} -ne 0 ]]; then
       docker logs "${container_name}" >"${work_directory}/${container_name}.log" 2>&1 || true
     fi
     docker rm --force "${container_name}" >/dev/null 2>&1 || true
   done
+  # After the service containers, which use the compose network and would keep it in place.
+  MYSQL_PORT="${mysql_port}" docker compose --project-name "${compose_project}" \
+    down --volumes >/dev/null 2>&1 || true
   for process_id in ${process_ids[@]+"${process_ids[@]}"}; do
     kill "${process_id}" 2>/dev/null || true
     wait "${process_id}" 2>/dev/null || true
@@ -121,6 +124,7 @@ start_service() {
       --read-only --cap-drop=ALL --security-opt=no-new-privileges \
       --publish "${address}:8080" \
       --add-host=host.docker.internal:host-gateway \
+      --network "${compose_project}_default" \
       --env HTTP_ADDRESS=:8080 \
       ${docker_environment[@]+"${docker_environment[@]}"} \
       "${image}" >/dev/null
@@ -142,7 +146,7 @@ if [[ "${target}" == "binary" ]]; then
 fi
 
 # The main instance logs every lookup to MySQL; the unhealthy one does not need to.
-service_settings=("MYSQL_DSN=weather:weather@tcp(${mysql_host}:${mysql_port})/weather")
+service_settings=("MYSQL_DSN=weather:weather@tcp(${mysql_address})/weather")
 if [[ "${live_mode}" == "1" ]]; then
   echo "e2e: live mode, using the real Open-Meteo"
 else
